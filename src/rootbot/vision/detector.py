@@ -3,7 +3,8 @@
 Зовнішній опис: docs/architecture.md -> vision -> Detector; вимоги: docs/requirements/detector.md.
 
 Три публічні кроки, у такому порядку (цикли й ліміт спроб веде Orchestrator):
-1. add_frames(frames, target) — покриття, лише гомографія (board_detector), без моделі.
+1. add_frames(frames, target) — кадри огляду (ScanFrame: зображення + поза руки). Покриття — лише
+   гомографія (board_detector), без моделі; для кожного кадру ще поза дошки (BoardPoseEstimator).
    Ціль огляду — BoardMask (уся дошка, галявини, розширені на vision.clearing_margin,
    або інша маска). Повертає RecheckRequest("not visible", uncovered=маска непокритого),
    поки кадри покривають менше vision.min_coverage цілі, або None. Кадри накопичуються;
@@ -19,7 +20,11 @@
 Рамка -> точка основи -> мм дошки -> галявина, у колі якої точка (поза галявинами — ігнор).
 Та сама фігурка з різних кадрів (фракція, вид, ближче за vision.merge_mm) — одна фігурка.
 
-Ще не зроблено: маркери рахунку -> scores, запас котів на планшеті бота, поза дошки в базі робота.
+Поза дошки в системі основи: оцінка з кожного кадру (BoardPoseEstimator) ->
+get_final_pose_estimation один раз на detect() і заново на refine() -> BoardObservation.board_pose
+(None, якщо оцінити не вдалося).
+
+Ще не зроблено: маркери рахунку -> scores, запас котів на планшеті бота.
 """
 
 from __future__ import annotations
@@ -29,24 +34,37 @@ import math
 from collections import Counter
 from dataclasses import dataclass, field, replace
 
-from rootbot.common.types import BoardPoint, ClearingId, Faction, PieceCounts, PieceKind
+from rootbot.common.types import BoardPoint, ClearingId, Faction, PieceCounts, PieceKind, Pose
 from rootbot.game.board import Board
 from rootbot.vision.board_detector import BoardDetector, BoardHomography, create_board_detector
 from rootbot.vision.board_mask import BoardMask
-from rootbot.vision.camera import Frame
+from rootbot.vision.board_pose import (
+    BoardPoseEstimator,
+    create_board_pose_estimator,
+    get_final_pose_estimation,
+)
+from rootbot.vision.camera import ScanFrame
 from rootbot.vision.observation import BoardObservation, RecheckRequest
 from rootbot.vision.piece_detector_model import PieceDetectorModel
 
 log = logging.getLogger(__name__)
 
 Result = tuple[BoardObservation, RecheckRequest | None]  # чернетка + що ще переглянути
-View = tuple[Frame, BoardHomography]  # кадр, на якому знайдено дошку
 COUNTED = {
     PieceKind.WARRIOR: "warriors",
     PieceKind.BUILDING: "buildings",
     PieceKind.TOKEN: "tokens",
     PieceKind.PAWN: "pawn",
 }
+
+
+@dataclass(frozen=True, eq=False)
+class View:
+    """Кадр огляду, на якому знайдено дошку."""
+
+    frame: ScanFrame
+    homography: BoardHomography  # піксель кадру <-> мм дошки
+    board_pose: Pose | None  # поза дошки в системі основи з цього кадру; None — невідома
 
 
 @dataclass(frozen=True)
@@ -82,6 +100,7 @@ class Detector:
         board: Board,
         board_detector: BoardDetector,
         model: PieceDetectorModel,
+        pose_estimator: BoardPoseEstimator,
         *,
         min_confidence: float,
         sure_confidence: float,
@@ -89,16 +108,19 @@ class Detector:
         min_coverage: float,
         clearing_margin: float,
         mask_mm_per_px: float,
+        max_pose_spread_mm: float,
     ) -> None:
         self.board = board
         self.board_detector = board_detector
         self.model = model
+        self.pose_estimator = pose_estimator
         self.min_confidence = min_confidence
         self.sure_confidence = sure_confidence
         self.merge_mm = merge_mm
         self.min_coverage = min_coverage
         self.clearing_margin = clearing_margin
         self.mask_mm_per_px = mask_mm_per_px
+        self.max_pose_spread_mm = max_pose_spread_mm
         self._target = self.board_mask()  # що треба побачити в поточному огляді
         self._views: list[View] = []  # кадри поточного огляду
         self._detected = (
@@ -108,7 +130,7 @@ class Detector:
     # --- огляд ---
 
     def add_frames(
-        self, frames: list[Frame], *, target: BoardMask | None = None
+        self, frames: list[ScanFrame], *, target: BoardMask | None = None
     ) -> RecheckRequest | None:
         """Додати кадри огляду. Повертає, чого ще не видно ("not visible"), або None — ціль покрито.
 
@@ -130,16 +152,23 @@ class Detector:
             coverage = 1 - uncovered.area() / max(self._target.area(), 1)
             log.warning(f"only {coverage:.0%} of the target is visible, detecting with that")
         self._detected = True
-        return self._observe(BoardObservation(), self._views)
+        observation, recheck = self._observe(BoardObservation(), self._views)
+        observation.board_pose = self._board_pose()
+        return observation, recheck
 
-    def refine(self, observation: BoardObservation, frames: list[Frame]) -> Result:
-        """Уточнити спостереження новими кадрами: оновлюються галявини, які на них видно цілком."""
+    def refine(self, observation: BoardObservation, frames: list[ScanFrame]) -> Result:
+        """Уточнити спостереження новими кадрами: оновлюються галявини, які на них видно цілком;
+        поза дошки зводиться заново з усіх кадрів огляду."""
         if not self._detected:
             raise RuntimeError("Detector.refine() before detect()")
         copy = replace(
             observation, pieces=dict(observation.pieces), positions=dict(observation.positions)
         )
-        return self._observe(copy, self._find_boards(frames))
+        views = self._find_boards(frames)
+        self._views += views
+        copy, recheck = self._observe(copy, views)
+        copy.board_pose = self._board_pose()
+        return copy, recheck
 
     # --- цілі огляду ---
 
@@ -162,7 +191,7 @@ class Detector:
 
     def _uncovered(self) -> BoardMask | None:
         """Непокрита частина цілі, якщо покрито менше min_coverage; інакше None."""
-        homographies = [view for _, view in self._views]
+        homographies = [v.homography for v in self._views]
         if self._target.coverage(homographies) >= self.min_coverage:
             return None
         return self._target - self._target.visible_on(homographies)
@@ -177,12 +206,28 @@ class Detector:
         observation.confidence = 1 - len(issues) / len(covered) if covered else 0.0
         return observation, recheck
 
-    def _find_boards(self, frames: list[Frame]) -> list[View]:
-        """Дошка на кожному кадрі; кадри без дошки відкидаються."""
-        views = [(f, v) for f in frames if (v := self.board_detector.find(f)) is not None]
+    def _find_boards(self, frames: list[ScanFrame]) -> list[View]:
+        """Дошка й поза дошки на кожному кадрі; кадри без дошки відкидаються."""
+        views = [
+            View(f, h, self.pose_estimator.estimate(h, f.arm_pose))
+            for f in frames
+            if (h := self.board_detector.find(f.image)) is not None
+        ]
         if len(views) < len(frames):
             log.warning(f"board not found on {len(frames) - len(views)}/{len(frames)} frames")
         return views
+
+    def _board_pose(self) -> Pose | None:
+        """Пози дошки з усіх кадрів огляду -> одна (кадри без пози не враховуються)."""
+        poses = [v.board_pose for v in self._views if v.board_pose is not None]
+        if not poses:
+            return None
+        pose, spread = get_final_pose_estimation(
+            poses, self.board_detector.board_size_mm, self.max_pose_spread_mm
+        )
+        if pose is not None:
+            log.info(f"board pose from {len(poses)} frames, spread {spread:.1f} mm")
+        return pose
 
     def _touching(self, mask: BoardMask) -> list[ClearingId]:
         """Галявини, яких торкається маска."""
@@ -194,20 +239,20 @@ class Detector:
 
     def _covered(self, views: list[View]) -> set[ClearingId]:
         """Галявини, які хоч один кадр бачить цілком."""
-        return {c for _, view in views for c in self._sees(view)}
+        return {c for v in views for c in self._sees(v.homography)}
 
     def _sees(self, view: BoardHomography) -> set[ClearingId]:
         return {c.id for c in self.board.clearings.values() if view.sees(c.center, c.radius_mm)}
 
     def _locate_pieces(self, views: list[View]) -> list[_Located]:
         """Модель на всіх кадрах одним викликом -> рамки на дошці, по галявинах."""
-        boxes = self.model.detect([frame for frame, _ in views])
+        boxes = self.model.detect([v.frame.image for v in views])
         located = []
-        for i, ((_, view), frame_boxes) in enumerate(zip(views, boxes, strict=True)):
+        for i, (v, frame_boxes) in enumerate(zip(views, boxes, strict=True)):
             for box in frame_boxes:
                 if box.faction is None or box.confidence < self.min_confidence:
                     continue  # нічиє (кубик) — не фігурка на галявині
-                point = view.to_board_mm(*box.base_px())
+                point = v.homography.to_board_mm(*box.base_px())
                 clearing = self._clearing_at(point)
                 if clearing is not None:
                     located.append(
@@ -278,8 +323,8 @@ class Detector:
     def _disagreeing(self, located: list[_Located], views: list[View]) -> set[ClearingId]:
         """Галявини, на яких кадри, що бачать їх цілком, дають різну кількість фігурок."""
         counts: dict[ClearingId, list[Counter[tuple[Faction, PieceKind]]]] = {}
-        for i, (_, view) in enumerate(views):
-            for clearing in self._sees(view):
+        for i, v in enumerate(views):
+            for clearing in self._sees(v.homography):
                 counter = Counter(
                     (r.faction, r.kind) for r in located if r.frame == i and r.clearing == clearing
                 )
@@ -297,10 +342,12 @@ def create_detector(cfg: dict, board: Board, model: PieceDetectorModel) -> Detec
         board,
         create_board_detector(cfg),
         model,
+        create_board_pose_estimator(cfg),
         min_confidence=v["min_confidence"],
         sure_confidence=v["sure_confidence"],
         merge_mm=v["merge_mm"],
         min_coverage=v["min_coverage"],
         clearing_margin=v["clearing_margin"],
         mask_mm_per_px=v["mask_mm_per_px"],
+        max_pose_spread_mm=v["board_pose"]["max_spread_mm"],
     )
