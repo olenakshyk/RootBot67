@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from rootbot.common.types import BoardPoint, ClearingId, Faction, PieceCounts
+from rootbot.common.types import BoardPoint, ClearingId, Faction, PieceCounts, Pose
 from rootbot.vision.board_mask import BoardMask
 
 
@@ -26,7 +26,9 @@ class BoardObservation:
     # ПО з доріжки рахунку; кого немає — не прочитано
     scores: dict[Faction, int] = field(default_factory=dict)
     confidence: float = 0.0  # 0..1
-    board_shift_mm: float = 0.0  # зсув дошки від попереднього огляду, мм
+    # де дошка в системі основи робота за цим оглядом; None — оцінити не вдалося
+    # (docs/vision.md -> V1)
+    board_pose: Pose | None = None
 
 
 @dataclass(frozen=True)

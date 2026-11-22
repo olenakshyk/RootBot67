@@ -74,6 +74,9 @@ vision:
   clearing_margin: 0.04      # a clearing as a scan target: its circle widened by this share of the radius
   mask_mm_per_px: 2          # resolution of the board masks for coverage
   merge_mm: 15               # the same piece on several frames: base points closer than this are one piece
+  board_pose:                # vision/board_pose.py: where the board is in the robot base frame, every scan
+    type: stub               # stub (pose unknown) | pnp - TBD
+    max_spread_mm: 5         # a frame whose board corners are farther than this from the median is dropped
 
 supply:
   # Slots of the bot's warrior tray, board frame (mm) - TBD after tray is printed

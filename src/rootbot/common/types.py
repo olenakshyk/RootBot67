@@ -1,12 +1,16 @@
 # Спільні типи: масті, фракції, вид фігурки, ID галявин, кількість фігурок, карта наказу,
-# точка на дошці (мм).
+# точка на дошці (мм), поза в просторі (поворот + зсув).
 # Це контракт між модулями (docs/architecture.md#ключові-інтерфейси): змінюємо лише через PR,
 # який переглядають власники всіх модулів, що їх використовують.
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from enum import Enum
 from typing import NewType
+
+import numpy as np
+import numpy.typing as npt
 
 ClearingId = NewType("ClearingId", int)  # номер галявини на мапі, 1..12
 
@@ -62,3 +66,75 @@ class BoardPoint:
 
     x: float
     y: float
+
+
+@dataclass(frozen=True, eq=False)
+class Pose:
+    """Поза в просторі: поворот + зсув (тверде перетворення), матриця 4×4, мм.
+
+    Поза B у системі A перетворює точку, задану в системі B, у систему A. Імена — «що в чому»:
+    `base_flange` — фланець руки в системі основи робота; тоді
+    `base_flange @ flange_camera` = камера в системі основи.
+    """
+
+    matrix: npt.NDArray[np.float64]
+
+    def __post_init__(self) -> None:
+        if self.matrix.shape != (4, 4):
+            raise ValueError(f"Pose: expected a 4x4 matrix, got {self.matrix.shape}")
+
+    @staticmethod
+    def identity() -> Pose:
+        return Pose(np.eye(4))
+
+    @staticmethod
+    def from_xyz_rpy(x: float, y: float, z: float, roll: float, pitch: float, yaw: float) -> Pose:
+        """З x, y, z (мм) і roll, pitch, yaw (градуси), як віддає контролер xArm:
+        поворот = Rz(yaw) · Ry(pitch) · Rx(roll)."""
+        r, p, w = (math.radians(a) for a in (roll, pitch, yaw))
+        rx = np.array([[1, 0, 0], [0, math.cos(r), -math.sin(r)], [0, math.sin(r), math.cos(r)]])
+        ry = np.array([[math.cos(p), 0, math.sin(p)], [0, 1, 0], [-math.sin(p), 0, math.cos(p)]])
+        rz = np.array([[math.cos(w), -math.sin(w), 0], [math.sin(w), math.cos(w), 0], [0, 0, 1]])
+        m = np.eye(4)
+        m[:3, :3] = rz @ ry @ rx
+        m[:3, 3] = (x, y, z)
+        return Pose(m)
+
+    def to_xyz_rpy(self) -> tuple[float, float, float, float, float, float]:
+        """Назад у x, y, z (мм), roll, pitch, yaw (градуси). При pitch = ±90° roll і yaw
+        не розрізнити (gimbal lock): тоді roll = 0."""
+        m = self.matrix
+        pitch = math.asin(max(-1.0, min(1.0, -m[2, 0])))
+        if abs(m[2, 0]) < 1 - 1e-9:
+            roll = math.atan2(m[2, 1], m[2, 2])
+            yaw = math.atan2(m[1, 0], m[0, 0])
+        else:
+            roll, yaw = 0.0, math.atan2(-m[0, 1], m[1, 1])
+        x, y, z = (float(v) for v in m[:3, 3])
+        return x, y, z, math.degrees(roll), math.degrees(pitch), math.degrees(yaw)
+
+    @property
+    def rotation(self) -> npt.NDArray[np.float64]:
+        """3×3."""
+        return self.matrix[:3, :3]
+
+    @property
+    def translation(self) -> npt.NDArray[np.float64]:
+        """x, y, z, мм."""
+        return self.matrix[:3, 3]
+
+    def __matmul__(self, other: Pose) -> Pose:
+        """Послідовність поз: `a @ b` — поза b, задана в системі a."""
+        return Pose(self.matrix @ other.matrix)
+
+    def inverse(self) -> Pose:
+        """Обернена поза: якщо self — B у системі A, то результат — A у системі B."""
+        m = np.eye(4)
+        m[:3, :3] = self.rotation.T
+        m[:3, 3] = -self.rotation.T @ self.translation
+        return Pose(m)
+
+    def apply(self, x: float, y: float, z: float) -> tuple[float, float, float]:
+        """Точку з системи B (мм) перевести в систему A."""
+        p = self.rotation @ np.array([x, y, z]) + self.translation
+        return float(p[0]), float(p[1]), float(p[2])
