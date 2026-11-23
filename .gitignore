@@ -38,6 +38,11 @@ config/calibration/*.yaml
 # --- Data, datasets, models ---
 data/*
 !data/.gitkeep
+# board reference (aligned top-down image of the board + its scale) is committed
+!data/reference/
+data/reference/*
+!data/reference/board_autumn.png
+!data/reference/board_autumn.yaml
 models/*
 !models/.gitkeep
 *.pt

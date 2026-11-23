@@ -51,7 +51,7 @@ python -m rootbot.app.main --mock-robot --mock-camera data/samples
 ├── tests/                  # pytest-тести (структура повторює src/rootbot), сценарії бота в tests/game/scenarios/
 ├── hardware/               # CAD пальців захвату, кріплення камери, схема розміщення
 ├── docs/                   # Документація проєкту
-├── data/                   # Скани, датасети, проміжні результати (не в git), див. [ml.md](ml.md)
+├── data/                   # Скани, датасети, проміжні результати (не в git, крім еталона дошки data/reference/), див. [ml.md](ml.md)
 ├── runs/                   # Запуски тренувань (не в git)
 └── models/                 # Натреновані ваги моделей (не в git)
 ```
