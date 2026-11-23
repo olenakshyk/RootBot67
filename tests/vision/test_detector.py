@@ -26,7 +26,8 @@ FRAME = ScanFrame(np.zeros((10, 10, 3), dtype=np.uint8))
 def view(x0=0.0, y0=0.0, w=600, h=600):
     """Кадр, де піксель = мм дошки зі зсувом (x0, y0): видно прямокутник x0..x0+w, y0..y0+h."""
     to_board = np.array([[1.0, 0, x0], [0, 1.0, y0], [0, 0, 1.0]])
-    return BoardHomography(to_board, (w, h), (580.0, 440.0))
+    no_points = np.empty((0, 2), np.float32)
+    return BoardHomography(to_board, (w, h), (580.0, 440.0), no_points, no_points, 1.0)
 
 
 class FakeBoardDetector:

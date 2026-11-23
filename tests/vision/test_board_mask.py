@@ -11,7 +11,8 @@ BOARD_MM = (580.0, 440.0)
 
 def view(x0=0.0, w=600, h=600):
     to_board = np.array([[1.0, 0, x0], [0, 1.0, 0], [0, 0, 1.0]])
-    return BoardHomography(to_board, (w, h), BOARD_MM)
+    no_points = np.empty((0, 2), np.float32)
+    return BoardHomography(to_board, (w, h), BOARD_MM, no_points, no_points, 1.0)
 
 
 def test_whole_board_coverage():
