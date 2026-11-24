@@ -24,7 +24,8 @@ camera:
   folder: data/samples       # where to read frames from if source: folder
   index: 0
   resolution: [1920, 1080]
-  intrinsics_file: config/calibration/camera.yaml
+  intrinsics_file: config/calibration/camera.yaml   # camera_matrix, dist_coeffs, image_size_px
+  mount_file: config/calibration/camera_mount.yaml  # camera_in_arm: camera in the flange frame (ADR 0008)
   # Scan poses (x, y, z, roll, pitch, yaw; mm, deg; robot base frame) from which the whole board is seen - TBD
   scan_poses: []
   max_rechecks: 4            # how many times the detector may ask to look again before it must answer
@@ -75,7 +76,8 @@ vision:
   mask_mm_per_px: 2          # resolution of the board masks for coverage
   merge_mm: 15               # the same piece on several frames: base points closer than this are one piece
   board_pose:                # vision/board_pose.py: where the board is in the robot base frame, every scan
-    type: stub               # stub (pose unknown) | pnp - TBD
+    # no camera.intrinsics_file or camera.mount_file -> the board pose is unknown
+    max_reprojection_px: 3   # found pose misses the frame points by more on average -> frame skipped
     max_spread_mm: 5         # a frame whose board corners are farther than this from the median is dropped
 
 supply:

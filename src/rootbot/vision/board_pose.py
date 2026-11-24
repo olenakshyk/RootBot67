@@ -1,8 +1,11 @@
 """Поза дошки в системі основи робота (docs/vision.md -> V1, «на кожному огляді знаємо, де дошка»).
 
-BoardPoseEstimator — поза з одного кадру: де знайдено дошку на кадрі (BoardHomography) + поза руки
-в мить знімка -> поза дошки в системі основи. Реалізація — пізніше (solvePnP за парами точок
-кадр ↔ мм дошки, intrinsics камери, camera_mount); поки заглушка, що позу не знає.
+BoardPoseEstimator — поза з одного кадру: пари точок «піксель кадру ↔ точка дошки» (BoardHomography)
++ параметри камери + поза руки в мить знімка -> поза дошки в системі основи:
+
+    board_in_base = arm_pose_in_base @ camera_in_arm @ board_in_camera  # board_in_camera: solvePnP
+
+«arm» — фланець руки (docs/decisions/0008-camera-pose-from-flange.md).
 
 get_final_pose_estimation — пози з кількох кадрів одного огляду -> одна (Detector, раз на огляд).
 """
@@ -10,31 +13,73 @@ get_final_pose_estimation — пози з кількох кадрів одног
 from __future__ import annotations
 
 import logging
-from typing import Protocol
 
+import cv2
 import numpy as np
+import numpy.typing as npt
+import yaml
 
-from rootbot.common.errors import FatalError
 from rootbot.common.types import Pose
+from rootbot.config import ROOT
 from rootbot.vision.board_detector import BoardHomography
 
 log = logging.getLogger(__name__)
 
 
-class BoardPoseEstimator(Protocol):
+class BoardPoseEstimator:
+    """Поза дошки в системі основи з одного кадру (solvePnP)."""
+
+    def __init__(
+        self,
+        camera_matrix: npt.NDArray[np.float64],
+        dist_coeffs: npt.NDArray[np.float64],
+        image_size_px: tuple[int, int],
+        camera_in_arm: Pose,
+        *,
+        max_reprojection_px: float,
+    ) -> None:
+        self.camera_matrix = camera_matrix  # 3x3: fx, fy (фокус, px), cx, cy (центр кадру, px)
+        self.dist_coeffs = dist_coeffs  # викривлення лінзи (k1, k2, p1, p2, k3), як в OpenCV
+        self.image_size_px = image_size_px  # кадр, для якого калібрували камеру: ширина, висота
+        self.camera_in_arm = camera_in_arm  # кріплення камери: камера в системі фланця
+        self.max_reprojection_px = max_reprojection_px
+
     def estimate(self, view: BoardHomography, arm_pose_in_base: Pose | None) -> Pose | None:
-        """Поза дошки в системі основи з одного кадру або None, якщо оцінити не можна."""
-        ...
-
-
-class StubBoardPoseEstimator:
-    """Заглушка: позу дошки не знає (немає PnP, intrinsics і camera_mount) — завжди None."""
-
-    def __init__(self) -> None:
-        log.warning("BoardPoseEstimator: stub, the board pose is unknown")
-
-    def estimate(self, view: BoardHomography, arm_pose_in_base: Pose | None) -> Pose | None:
-        return None
+        """board_in_base з одного кадру або None: поза руки невідома, кадр іншого розміру,
+        замало точок або знайдена поза промахується повз точки кадру більше
+        за max_reprojection_px."""
+        if arm_pose_in_base is None:
+            return None
+        if view.frame_size != self.image_size_px:
+            log.warning(
+                f"board pose: frame {view.frame_size} differs from the calibrated "
+                f"{self.image_size_px}, pose skipped"
+            )
+            return None
+        if len(view.frame_points_px) < 4:
+            return None
+        board_mm = view.board_points_px.astype(np.float64) / view.px_per_mm
+        object_points = np.column_stack([board_mm, np.zeros(len(board_mm))])  # дошка плоска: z = 0
+        image_points = view.frame_points_px.astype(np.float64)
+        k, dist = self.camera_matrix, self.dist_coeffs
+        # IPPE: поза пласкої дошки однією формулою; RefineLM: доточити за всіма точками
+        found, rvec, tvec = cv2.solvePnP(
+            object_points, image_points, k, dist, flags=cv2.SOLVEPNP_IPPE
+        )
+        if not found:
+            return None
+        rvec, tvec = cv2.solvePnPRefineLM(object_points, image_points, k, dist, rvec, tvec)
+        projected, _ = cv2.projectPoints(object_points, rvec, tvec, k, dist)
+        error_px = float(np.linalg.norm(projected.reshape(-1, 2) - image_points, axis=1).mean())
+        if error_px > self.max_reprojection_px:
+            log.warning(f"board pose: reprojection error {error_px:.1f} px, pose skipped")
+            return None
+        rotation, _ = cv2.Rodrigues(rvec)  # вектор Родріга (вісь × кут) -> матриця 3x3
+        m = np.eye(4)
+        m[:3, :3] = rotation
+        m[:3, 3] = tvec.ravel()
+        board_in_camera = Pose(m)
+        return arm_pose_in_base @ self.camera_in_arm @ board_in_camera
 
 
 def get_final_pose_estimation(
@@ -73,8 +118,21 @@ def get_final_pose_estimation(
     return fused, spread
 
 
-def create_board_pose_estimator(cfg: dict) -> BoardPoseEstimator:
-    kind = cfg["vision"]["board_pose"]["type"]
-    if kind == "stub":
-        return StubBoardPoseEstimator()
-    raise FatalError(f"vision.board_pose.type: unknown value {kind!r} (stub)")
+def create_board_pose_estimator(cfg: dict) -> BoardPoseEstimator | None:
+    """Параметри камери з camera.intrinsics_file, кріплення з camera.mount_file.
+    Якщо файлу немає — None: поза дошки невідома (попередження один раз, на старті)."""
+    camera_path = ROOT / cfg["camera"]["intrinsics_file"]
+    mount_path = ROOT / cfg["camera"]["mount_file"]
+    missing = [str(p) for p in (camera_path, mount_path) if not p.exists()]
+    if missing:
+        log.warning(f"board pose unknown: no {', '.join(missing)}")
+        return None
+    camera = yaml.safe_load(camera_path.read_text())
+    mount = yaml.safe_load(mount_path.read_text())["camera_in_arm"]
+    return BoardPoseEstimator(
+        np.array(camera["camera_matrix"], dtype=np.float64),
+        np.array(camera["dist_coeffs"], dtype=np.float64),
+        tuple(camera["image_size_px"]),
+        Pose.from_xyz_rpy(*mount["xyz_mm"], *mount["rpy_deg"]),
+        max_reprojection_px=cfg["vision"]["board_pose"]["max_reprojection_px"],
+    )
