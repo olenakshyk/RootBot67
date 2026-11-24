@@ -100,7 +100,7 @@ class Detector:
         board: Board,
         board_detector: BoardDetector,
         model: PieceDetectorModel,
-        pose_estimator: BoardPoseEstimator,
+        pose_estimator: BoardPoseEstimator | None,  # None — параметрів камери немає, поза невідома
         *,
         min_confidence: float,
         sure_confidence: float,
@@ -209,13 +209,18 @@ class Detector:
     def _find_boards(self, frames: list[ScanFrame]) -> list[View]:
         """Дошка й поза дошки на кожному кадрі; кадри без дошки відкидаються."""
         views = [
-            View(f, h, self.pose_estimator.estimate(h, f.arm_pose_in_base))
+            View(f, h, self._estimate_pose(h, f))
             for f in frames
             if (h := self.board_detector.find(f.image)) is not None
         ]
         if len(views) < len(frames):
             log.warning(f"board not found on {len(frames) - len(views)}/{len(frames)} frames")
         return views
+
+    def _estimate_pose(self, view: BoardHomography, frame: ScanFrame) -> Pose | None:
+        if self.pose_estimator is None:
+            return None
+        return self.pose_estimator.estimate(view, frame.arm_pose_in_base)
 
     def _board_pose(self) -> Pose | None:
         """Пози дошки з усіх кадрів огляду -> одна (кадри без пози не враховуються)."""
