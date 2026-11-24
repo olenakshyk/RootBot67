@@ -27,7 +27,7 @@ class ScanFrame:
     image: Frame
     # фланець руки в системі основи робота в мить знімка (docs/vision.md -> V1);
     # None — поза невідома (MockArm, кадри з теки), тоді позу дошки з цього кадру не рахуємо
-    arm_pose: Pose | None = None
+    arm_pose_in_base: Pose | None = None
 
 
 class Camera(Protocol):

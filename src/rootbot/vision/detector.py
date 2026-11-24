@@ -209,7 +209,7 @@ class Detector:
     def _find_boards(self, frames: list[ScanFrame]) -> list[View]:
         """Дошка й поза дошки на кожному кадрі; кадри без дошки відкидаються."""
         views = [
-            View(f, h, self.pose_estimator.estimate(h, f.arm_pose))
+            View(f, h, self.pose_estimator.estimate(h, f.arm_pose_in_base))
             for f in frames
             if (h := self.board_detector.find(f.image)) is not None
         ]
