@@ -92,17 +92,27 @@ flowchart LR
 Фігурки в мм дошки рахуються з гомографії кожного кадру й від пози дошки не залежать. Поза потрібна лише
 для руки: перевести мм дошки в координати робота.
 
-**Де це житиме** (заплановано, коду ще немає; потрібне hand-eye — [calibration.md, крок 3](calibration.md)):
+**Де це в коді.** Позу дошки вже рахуємо; бракує пози руки й файлів калібрування.
 
-- `robot/scan.py`: `Scanner.scan()` віддає разом з кадром позу фланця в мить знімка;
-- `vision/board_pose.py`: пари «піксель ↔ мм» + intrinsics → поза дошки відносно камери; тип `BoardPose` —
-  поза дошки в системі робота (матриця 4×4, «точка дошки в мм → x, y, z робота»). Позу фланця й hand-eye
-  отримує як числа, про руку нічого не знає;
-- `vision/detector.py`: `add_frames()` рахує позу для кожного кадру (гомографія там уже є);
-  `detect()` один раз на огляд відкидає кадри-викиди, зводить решту в одну позу й кладе її в
-  `BoardObservation.board_pose`; `refine()` зводить заново, якщо додалися кадри;
-- `robot/transforms.py`: мм дошки → мм робота через `BoardPose` (замість калібрування `board_to_robot.yaml`);
-- `app/orchestrator.py`: `ScanBoard` зберігає позу з кожного огляду, `Manipulator` бере фігурки за нею.
+- `robot/scan.py`: `Scanner` віддає кадри огляду як `ScanFrame(image, arm_pose_in_base)` — кадр і поза фланця
+  в мить знімка. Поки `arm_pose_in_base` завжди `None`: позу віддаватиме рука разом з рухом по позах огляду.
+- `vision/board_detector.py`: `BoardHomography` несе пари точок, що узгоджуються з гомографією (inliers):
+  `frame_points_px` (де точка на кадрі), `board_points_px` (де вона на еталоні) і масштаб еталона `px_per_mm`.
+- `vision/board_pose.py`: `BoardPoseEstimator.estimate(view, arm_pose_in_base)` — поза дошки з одного кадру.
+  Пари точок → `cv2.solvePnP` (метод IPPE, для плоского об'єкта) → `cv2.solvePnPRefineLM` (уточнення за всіма
+  точками) → `board_in_camera`. Далі `board_in_base = arm_pose_in_base @ camera_in_arm @ board_in_camera`
+  ([ADR 0008](decisions/0008-camera-pose-from-flange.md)). Кадр без пози руки, іншого розміру, ніж калібрований,
+  або з середньою похибкою репроєкції понад `vision.board_pose.max_reprojection_px` позу не дає.
+- Параметри камери — з `config/calibration/camera.yaml`, кріплення камери на фланці — з
+  `config/calibration/camera_mount.yaml` (формати — у `config/calibration/example.yaml`, як отримати —
+  [calibration.md](calibration.md)). Якщо файлу немає, `create_board_pose_estimator` повертає `None`, і поза дошки
+  невідома.
+- `get_final_pose_estimation` зводить пози кадрів одного огляду в одну: кадри-викиди відкидає, решту усереднює.
+  `vision/detector.py` кладе результат у `BoardObservation.board_pose` (тип `Pose`, `common/types.py`);
+  `detect()` рахує її раз на огляд, `refine()` — заново, якщо додалися кадри.
+- `robot/transforms.py`: `board_point_to_pos_in_base(point, board_in_base, height_mm)` — точка дошки в мм
+  на висоті над дошкою → x, y, z у системі основи робота.
+- Заплановано: `app/orchestrator.py` зберігає позу з кожного огляду, `Manipulator` бере фігурки за нею.
 
 **Перевірки:** правильних пар не менше за `board.detector.min_inliers`; дошка лежить у площині стола (нахил ≈ 0);
 розкид пози між кадрами огляду в межах точності, інакше кадри-викиди відкидаємо або переглядаємо.
