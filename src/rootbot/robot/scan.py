@@ -60,7 +60,7 @@ class Scanner:
     def _shot(self) -> ScanFrame:
         """Кадр з поточного місця. Поза руки поки невідома: її віддаватиме рука разом з рухом
         по позах огляду (#69), до того — None, і позу дошки Detector не рахує."""
-        return ScanFrame(self.camera.capture(), arm_pose=None)
+        return ScanFrame(self.camera.capture(), arm_pose_in_base=None)
 
     def _save(self, frames: list[ScanFrame], request: RecheckRequest | None) -> None:
         """Кадри огляду + опис (debug)."""

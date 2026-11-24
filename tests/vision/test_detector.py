@@ -46,7 +46,7 @@ class FakePoseEstimator:
     def __init__(self, poses=()):
         self.poses = list(poses)
 
-    def estimate(self, view, arm_pose):
+    def estimate(self, view, arm_pose_in_base):
         return self.poses.pop(0) if self.poses else None
 
 

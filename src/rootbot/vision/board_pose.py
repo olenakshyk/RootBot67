@@ -22,7 +22,7 @@ log = logging.getLogger(__name__)
 
 
 class BoardPoseEstimator(Protocol):
-    def estimate(self, view: BoardHomography, arm_pose: Pose | None) -> Pose | None:
+    def estimate(self, view: BoardHomography, arm_pose_in_base: Pose | None) -> Pose | None:
         """Поза дошки в системі основи з одного кадру або None, якщо оцінити не можна."""
         ...
 
@@ -33,7 +33,7 @@ class StubBoardPoseEstimator:
     def __init__(self) -> None:
         log.warning("BoardPoseEstimator: stub, the board pose is unknown")
 
-    def estimate(self, view: BoardHomography, arm_pose: Pose | None) -> Pose | None:
+    def estimate(self, view: BoardHomography, arm_pose_in_base: Pose | None) -> Pose | None:
         return None
 
 

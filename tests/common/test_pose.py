@@ -30,10 +30,10 @@ def test_xyz_rpy_round_trip(xyz_rpy):
 
 def test_composition_order():
     """a @ b: спершу b, потім a — камера в основі = фланець в основі @ камера у фланці."""
-    base_flange = Pose.from_xyz_rpy(0, 0, 500, 0, 0, 90)
-    flange_camera = Pose.from_xyz_rpy(50, 0, 0, 0, 0, 0)
-    base_camera = base_flange @ flange_camera
-    assert base_camera.apply(0, 0, 0) == pytest.approx((0, 50, 500), abs=1e-9)
+    arm_pose_in_base = Pose.from_xyz_rpy(0, 0, 500, 0, 0, 90)
+    camera_in_arm = Pose.from_xyz_rpy(50, 0, 0, 0, 0, 0)
+    camera_in_base = arm_pose_in_base @ camera_in_arm
+    assert camera_in_base.apply(0, 0, 0) == pytest.approx((0, 50, 500), abs=1e-9)
 
 
 def test_inverse_undoes_pose():
