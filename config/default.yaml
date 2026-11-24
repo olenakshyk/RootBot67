@@ -7,7 +7,7 @@ robot:
   debug_speed_mm_s: 50       # TCP speed when testing new motion code
   acc_mm_s2: 500
   home_pose_mm: [300, 0, 300, 180, 0, 0]   # x, y, z, roll, pitch, yaw (deg) - TBD
-  # Heights relative to table surface (table_z comes from calibration)
+  # Heights relative to table surface (table_z: the board plane, from the board pose of each scan)
   heights_mm:
     safe: 80
     approach: 20
@@ -48,7 +48,6 @@ board:
   piece_spacing_mm: 30       # min distance between piece centers when placing (piece + gripper fingers) - TBD
   max_shift_mm: 3            # board pose changed more than this since the last scan -> tell the operator
   warp_px_per_mm: 2
-  board_to_robot_file: config/calibration/board_to_robot.yaml
 
 vision:
   piece_model:               # vision/piece_detector_model.py; created once at startup
