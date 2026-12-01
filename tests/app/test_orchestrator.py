@@ -7,7 +7,7 @@ import pytest
 
 from rootbot.app.move_planner import MovePlanner
 from rootbot.app.operator_ui import OperatorServer, SignalRejected, WaitingFor
-from rootbot.app.orchestrator import Orchestrator
+from rootbot.app.orchestrator import AbortTurn, Orchestrator
 from rootbot.common.errors import FatalError
 from rootbot.common.types import BoardPoint, ClearingId, Faction, OrderCard, PieceCounts, Suit
 from rootbot.config import load_config
@@ -29,13 +29,23 @@ class Fakes:
         self.missing: list = []  # що add_frames по черзі каже «ще не видно»; порожньо — видно все
         self.moves_to_fail = 0
         self.homes_to_fail = 0
+        self.lifts_to_fail = 0
 
-    # Arm
+    # Arm (home тут без lift: що home спершу піднімає руку - справа самої руки, test_arm.py)
     def home(self) -> None:
         if self.homes_to_fail:
             self.homes_to_fail -= 1
             raise RuntimeError("arm stuck")
         self.calls.append("home")
+
+    def lift(self) -> None:
+        if self.lifts_to_fail:
+            self.lifts_to_fail -= 1
+            raise RuntimeError("arm stuck")
+        self.calls.append("lift")
+
+    def stop(self) -> None:
+        self.calls.append("stop")
 
     # Scanner
     def scan(self, request=None):
@@ -483,7 +493,8 @@ def test_failed_home_at_turn_end_waits_for_human_without_new_turn():
 
     status = server.current_state()
     assert status.waiting_for == WaitingFor.YOUR_TURN
-    assert "arm home failed" in status.error
+    assert status.error == "FinishTurn: arm stuck"
+    assert fakes.calls[-1] == "lift"  # чекаємо людину: лише вгору, у home більше не пробує
     assert o.ctx.in_turn and fakes.calls.count("scan") == 1
     assert o.ctx.state.scores[BOT] == score
 
@@ -494,6 +505,54 @@ def test_failed_home_at_turn_end_waits_for_human_without_new_turn():
         o.tree.tick()
     assert fakes.calls.count("scan") == 1
     assert o.ctx.state.scores[BOT] == score
+
+
+def test_failed_step_only_lifts_the_arm_and_waits_for_human():
+    alone = obs({C(1): {BOT: PieceCounts(warriors=5)}})
+    o, fakes, server = make([alone])
+    fakes.moves_to_fail = 100
+    tick_until(o, waiting(server, WaitingFor.YOUR_TURN))
+    server.your_turn()
+    tick_until(o, waiting(server, WaitingFor.ORDER_CARD))
+    server.order_card(FOX_1)
+    tick_until(o, lambda: server.current_state().step.startswith("needs help"))
+    for _ in range(5):
+        o.tree.tick()
+
+    assert fakes.calls[-1] == "lift" and fakes.calls.count("lift") == 1
+    assert "home" not in fakes.calls and "stop" not in fakes.calls
+
+    fakes.moves_to_fail = 0
+    server.your_turn()
+    tick_until(o, lambda: not o.ctx.in_turn)
+    assert fakes.calls[-1] == "home"  # кінець ходу: у home лише тепер
+
+
+def test_failed_lift_when_asking_human_is_reported():
+    alone = obs({C(1): {BOT: PieceCounts(warriors=5)}})
+    o, fakes, server = make([alone])
+    fakes.moves_to_fail = 100
+    fakes.lifts_to_fail = 1
+    tick_until(o, waiting(server, WaitingFor.YOUR_TURN))
+    server.your_turn()
+    tick_until(o, waiting(server, WaitingFor.ORDER_CARD))
+    server.order_card(FOX_1)
+    tick_until(o, lambda: server.current_state().step.startswith("needs help"))
+
+    status = server.current_state()
+    assert status.waiting_for == WaitingFor.YOUR_TURN
+    assert "arm lift failed: arm stuck" in status.error
+    assert "home" not in fakes.calls
+
+
+def test_aborted_turn_without_game_over_only_lifts_the_arm():
+    o, fakes, server = make([BEFORE_BATTLE])
+    o.ctx.in_turn, o.ctx.error = True, "no order card"
+    AbortTurn(o).step()
+
+    assert fakes.calls == ["lift"]
+    assert not o.ctx.in_turn
+    assert server.current_state().step == "turn aborted"
 
 
 def test_failed_home_in_abort_turn_is_reported():

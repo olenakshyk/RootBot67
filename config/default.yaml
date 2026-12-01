@@ -6,6 +6,11 @@ robot:
   speed_mm_s: 100            # TCP speed during play
   debug_speed_mm_s: 50       # TCP speed when testing new motion code
   acc_mm_s2: 500
+  # Safe stop (docs/hardware-and-safety.md): Ctrl+C / fatal error - stop in place;
+  # failed step - lift only; end of turn / game - lift, then home slowly
+  lift_mm: 50                # straight up (base Z) from the current pose, capped at workspace_mm.z
+  lift_speed_mm_s: 30
+  home_speed_deg_s: 10       # joint speed on the way home, after the lift
   home_pose_mm: [300, 0, 300, 180, 0, 0]   # x, y, z, roll, pitch, yaw (deg) - TBD
   # Heights relative to table surface (table_z comes from calibration)
   heights_mm:
