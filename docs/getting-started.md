@@ -20,6 +20,9 @@ pip install -e ".[dev,vision]"
 # Усе разом (камера + робот):
 pip install -e ".[dev,vision,robot]"
 
+# + камера RealSense (pyrealsense2 є лише для Python <= 3.14):
+pip install -e ".[dev,vision,robot,camera]"
+
 # Модель фігурок YOLO (vision.piece_model.type: yolo, тягне torch):
 pip install -e ".[ml-model]"
 
@@ -49,6 +52,8 @@ python scripts/make_board_reference.py --image <фото дошки згори> 
 python -m rootbot.app.main
 ```
 
+Перевірити камеру й дошку на кадрі: `python scripts/check_camera.py` (`--live` — вікно наживо).
+
 > ⚠️ Перед роботою зі **справжньою** рукою прочитайте [hardware-and-safety.md](hardware-and-safety.md).
 
 ## Структура репозиторію
@@ -75,7 +80,8 @@ python -m rootbot.app.main
 ## Конфігурація
 
 Усі параметри — у `config/default.yaml` (коментар біля кожного). Свої значення пиши в `config/local.yaml`: лише те,
-що змінюєш, решта береться з `default.yaml`.
+що змінюєш, решта береться з `default.yaml`. Почати можна з прикладу:
+`cp config/local.example.yaml config/local.yaml`.
 
 Інший файл замість `default.yaml`: `python -m rootbot.app.main --config <файл>`. Тоді `local.yaml` не накладається.
 
