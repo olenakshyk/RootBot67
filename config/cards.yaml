@@ -1,0 +1,65 @@
+# Order card deck used by the Mechanical Marquise (#37).
+# Read from photos of our own deck (data/raw_data/cards/, 2026-12-01), cost icons checked on
+# zoomed crops. Cross-checked with the base deck composition (suit counts, unique names and
+# "same item = same craft cost") from https://makecraftgame.com/2023/02/24/root-deck-composition/
+#
+#   id:         unique key, also the reference image name (data/reference/cards/<id>.png)
+#   name:       as printed on the card
+#   suit:       fox | rabbit | mouse | bird
+#   craft_cost: suit icons in the top-right corner, left to right; any = "?" icon;
+#               [] = no craft cost (Ambush, Spy)
+#   count:      copies in our deck
+#
+# Not in our deck: Dominance x4 (removed for the bot), Foxfolk Steel (fox) and the second
+# bird Ambush. Spy x4 (one per suit) are extra cards, not part of the 54-card base deck.
+# Total: 52 cards.
+
+cards:
+  # --- fox (13) ---
+  - {id: tax_collector, name: Tax Collector, suit: fox, craft_cost: [rabbit, fox, mouse], count: 3}
+  - {id: stand_and_deliver, name: Stand and Deliver!, suit: fox, craft_cost: [mouse, mouse, mouse], count: 2}
+  - {id: favor_of_the_foxes, name: Favor of the Foxes, suit: fox, craft_cost: [fox, fox, fox], count: 1}
+  - {id: anvil, name: Anvil, suit: fox, craft_cost: [fox], count: 1}
+  - {id: travel_gear_fox, name: Travel Gear, suit: fox, craft_cost: [rabbit], count: 1}
+  - {id: protection_racket, name: Protection Racket, suit: fox, craft_cost: [rabbit, rabbit], count: 1}
+  - {id: root_tea_fox, name: Root Tea, suit: fox, craft_cost: [mouse], count: 1}
+  - {id: gently_used_knapsack, name: Gently Used Knapsack, suit: fox, craft_cost: [mouse], count: 1}
+  - {id: ambush_fox, name: Ambush!, suit: fox, craft_cost: [], count: 1}
+  - {id: spy_fox, name: Spy, suit: fox, craft_cost: [], count: 1}
+
+  # --- rabbit (13) ---
+  - {id: better_burrow_bank, name: Better Burrow Bank, suit: rabbit, craft_cost: [rabbit, rabbit], count: 2}
+  - {id: cobbler, name: Cobbler, suit: rabbit, craft_cost: [rabbit, rabbit], count: 2}
+  - {id: command_warren, name: Command Warren, suit: rabbit, craft_cost: [rabbit, rabbit], count: 2}
+  - {id: favor_of_the_rabbits, name: Favor of the Rabbits, suit: rabbit, craft_cost: [rabbit, rabbit, rabbit], count: 1}
+  - {id: bake_sale, name: Bake Sale, suit: rabbit, craft_cost: [rabbit, rabbit], count: 1}
+  - {id: a_visit_to_friends, name: A Visit to Friends, suit: rabbit, craft_cost: [rabbit], count: 1}
+  - {id: smugglers_trail, name: Smuggler's Trail, suit: rabbit, craft_cost: [mouse], count: 1}
+  - {id: root_tea_rabbit, name: Root Tea, suit: rabbit, craft_cost: [mouse], count: 1}
+  - {id: ambush_rabbit, name: Ambush!, suit: rabbit, craft_cost: [], count: 1}
+  - {id: spy_rabbit, name: Spy, suit: rabbit, craft_cost: [], count: 1}
+
+  # --- mouse (13) ---
+  - {id: scouting_party, name: Scouting Party, suit: mouse, craft_cost: [mouse, mouse], count: 2}
+  - {id: codebreakers, name: Codebreakers, suit: mouse, craft_cost: [mouse], count: 2}
+  - {id: favor_of_the_mice, name: Favor of the Mice, suit: mouse, craft_cost: [mouse, mouse, mouse], count: 1}
+  - {id: sword, name: Sword, suit: mouse, craft_cost: [fox, fox], count: 1}
+  - {id: crossbow_mouse, name: Crossbow, suit: mouse, craft_cost: [fox], count: 1}
+  - {id: investments, name: Investments, suit: mouse, craft_cost: [rabbit, rabbit], count: 1}
+  - {id: travel_gear_mouse, name: Travel Gear, suit: mouse, craft_cost: [rabbit], count: 1}
+  - {id: mouse_in_a_sack, name: Mouse-in-a-Sack, suit: mouse, craft_cost: [mouse], count: 1}
+  - {id: root_tea_mouse, name: Root Tea, suit: mouse, craft_cost: [mouse], count: 1}
+  - {id: ambush_mouse, name: Ambush!, suit: mouse, craft_cost: [], count: 1}
+  - {id: spy_mouse, name: Spy, suit: mouse, craft_cost: [], count: 1}
+
+  # --- bird (13) ---
+  - {id: armorers, name: Armorers, suit: bird, craft_cost: [fox], count: 2}
+  - {id: sappers, name: Sappers, suit: bird, craft_cost: [mouse], count: 2}
+  - {id: brutal_tactics, name: Brutal Tactics, suit: bird, craft_cost: [fox, fox], count: 2}
+  - {id: royal_claim, name: Royal Claim, suit: bird, craft_cost: [any, any, any, any], count: 1}
+  - {id: arms_trader, name: Arms Trader, suit: bird, craft_cost: [fox, fox], count: 1}
+  - {id: crossbow_bird, name: Crossbow, suit: bird, craft_cost: [fox], count: 1}
+  - {id: birdy_bindle, name: Birdy Bindle, suit: bird, craft_cost: [mouse], count: 1}
+  - {id: woodland_runners, name: Woodland Runners, suit: bird, craft_cost: [rabbit], count: 1}
+  - {id: ambush_bird, name: Ambush!, suit: bird, craft_cost: [], count: 1}
+  - {id: spy_bird, name: Spy, suit: bird, craft_cost: [], count: 1}
