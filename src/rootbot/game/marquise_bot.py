@@ -58,6 +58,8 @@ def resolve_battle(
     rolls: tuple[int, int],
     *,
     vagabond_swords: int | None = None,
+    armorers: bool = False,
+    sappers: bool = False,
 ) -> BattleResult:
     """Наслідки бою бота за кидком двох кубиків. Бот завжди атакує.
 
@@ -66,9 +68,13 @@ def resolve_battle(
     - Влучань від кубика не більше, ніж воїнів сторони на галявині. У Бродяги замість воїнів
       рахуються непошкоджені мечі `vagabond_swords`: їх обов'язково передати, якщо захищається він.
     - Захисник без воїнів (Бродяга без мечів) беззахисний і отримує +1 влучання.
+    - Карти захисника (карт на руці в бота немає): `armorers` скасовує влучання від кубика по
+      захиснику, але не +1 за беззахисність; `sappers` додає +1 влучання по боту понад кубик
+      і понад кількість воїнів захисника.
     - Бот знімає спершу воїнів, а Keep лише тоді, коли воїнів на галявині вже немає.
     - Влучань по захиснику не більше, ніж у нього фігурок на галявині (зайві пропадають).
       Бродягу не обрізаємо: влучання по ньому йдуть у предмети, яких камера не бачить.
+    - Захисник теж знімає спершу воїнів, тож решта влучань іде в будівлі й жетони.
     """
     if len(rolls) != 2 or any(r not in DIE_FACES for r in rolls):
         raise ValueError(f"rolls must be two values in 0..{DIE_FACES[-1]}, got {rolls}")
@@ -84,15 +90,26 @@ def resolve_battle(
     bot_roll, defender_roll = (low, high) if battle.defender is Faction.ALLIANCE else (high, low)
     bot_warriors = state.counts(battle.clearing, BOT).warriors
 
-    defender_hits = min(bot_roll, bot_warriors) + (1 if defender_max == 0 else 0)
+    rolled_hits = 0 if armorers else min(bot_roll, bot_warriors)
+    defender_hits = rolled_hits + (1 if defender_max == 0 else 0)
+    buildings_lost = 0
     if battle.defender is not Faction.VAGABOND:
         defender_hits = min(defender_hits, enemy.warriors + enemy.buildings + enemy.tokens)
-    bot_hits = min(defender_roll, defender_max)
+        buildings_lost = max(defender_hits - enemy.warriors, 0)
+    bot_hits = min(defender_roll, defender_max) + (1 if sappers else 0)
     return BattleResult(
         bot_warriors_lost=min(bot_hits, bot_warriors),
         keep_lost=bot_hits > bot_warriors and state.keep_clearing == battle.clearing,
         defender_hits=defender_hits,
+        defender_buildings_lost=buildings_lost,
     )
+
+
+def battle_score(result: BattleResult, *, points_per_building: int) -> Score:
+    """ПО бота за бій: `points_per_building` за кожну зняту ворожу будівлю чи жетон (Law 3.2.1).
+    Число береться з `game.battle` у config/default.yaml."""
+    lost = result.defender_buildings_lost
+    return Score(points_per_building * lost, f"battle: {lost} enemy buildings or tokens removed")
 
 
 def moves(state: GameState, card: OrderCard, *, stay_warriors: int) -> list[Move]:
@@ -189,6 +206,21 @@ def card_given(*, points: int) -> Score:
     колоди, а засідки (Hates Surprises) проти бота не граються.
     """
     return Score(points, "poor manual dexterity: card given to bot")
+
+
+def brutal_tactics(*, points: int) -> Score:
+    """Brutal Tactics: людина в атаці на бота скинула карту й завдала +1 влучання, а бот отримує
+    `points` ПО з `game.cards` у config/default.yaml. Бій іде в хід людини, тож бот лише рахує ПО.
+    """
+    return Score(points, "brutal tactics: extra hit against the bot")
+
+
+def stand_and_deliver(*, points: int) -> Score:
+    """Stand and Deliver!: гравець на початку свого Світанку мав би взяти карту з руки бота. Руки в
+    бота немає (Poor Manual Dexterity), тож гравець бере верхню карту колоди, а бот отримує
+    `points` ПО з `game.cards` у config/default.yaml.
+    """
+    return Score(points, "stand and deliver: card taken from the deck instead of the bot")
 
 
 def order_clearings(board: Board, card: OrderCard) -> list[Clearing]:

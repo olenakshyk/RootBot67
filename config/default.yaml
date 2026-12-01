@@ -91,8 +91,13 @@ game:
     total_warriors: 25       # all bot warriors; supply = this minus warriors on the map
   evening:
     schedule_size: 5         # draw order cards until the Schedule of Orders has this many
+  battle:
+    points_per_building: 1   # VP for each enemy building or token the bot removes in battle
   traits:
     card_given_points: 1     # Poor Manual Dexterity: VP when a player would give the bot a card
+  cards:
+    brutal_tactics_points: 1 # Brutal Tactics: VP when a player attacking the bot deals the extra hit
+    stand_and_deliver_points: 1 # Stand and Deliver!: VP when a player takes a card "from the bot" (top of the deck)
 
 logging:
   level: info                # debug | info | warning

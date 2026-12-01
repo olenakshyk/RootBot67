@@ -22,7 +22,7 @@ import uvicorn
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 
 from rootbot.app.operator_ui import OperatorServer
 from rootbot.common.errors import TemporaryError
@@ -42,6 +42,8 @@ class OrderCardIn(BaseModel):
 class DiceIn(BaseModel):
     rolls: tuple[int, int]
     vagabond_swords: int | None = Field(default=None, ge=0)
+    armorers: StrictBool = False  # захисник скинув Armorers
+    sappers: StrictBool = False  # захисник скинув Sappers
 
 
 class BattleOut(BaseModel):
@@ -95,6 +97,14 @@ def create_app(server: OperatorServer, cors_origins: list[str] | None = None) ->
     def card_given() -> None:
         server.card_given()
 
+    @app.post("/signals/brutal-tactics", status_code=accepted)
+    def brutal_tactics() -> None:
+        server.brutal_tactics()
+
+    @app.post("/signals/stand-and-deliver", status_code=accepted)
+    def stand_and_deliver() -> None:
+        server.stand_and_deliver()
+
     @app.post("/signals/keep-removed", status_code=accepted)
     def keep_removed() -> None:
         server.keep_removed()
@@ -113,7 +123,9 @@ def create_app(server: OperatorServer, cors_origins: list[str] | None = None) ->
             raise HTTPException(
                 HTTPStatus.UNPROCESSABLE_ENTITY, f"rolls must be in 0..{DIE_FACES[-1]}"
             )
-        server.dice_rolled(roll.rolls, roll.vagabond_swords)
+        server.dice_rolled(
+            roll.rolls, roll.vagabond_swords, armorers=roll.armorers, sappers=roll.sappers
+        )
 
     @app.get("/state")
     def state() -> StateOut:

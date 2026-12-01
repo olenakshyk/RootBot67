@@ -22,6 +22,7 @@ import time
 from rootbot.app.operator_api import start_operator_api
 from rootbot.app.operator_ui import (
     BattleInfo,
+    BrutalTactics,
     CardGiven,
     DiceRolled,
     EndGame,
@@ -30,6 +31,7 @@ from rootbot.app.operator_ui import (
     Notice,
     OperatorServer,
     OrderCardRevealed,
+    StandAndDeliver,
     YourTurn,
 )
 from rootbot.common.types import ClearingId, Faction
@@ -116,7 +118,7 @@ def main() -> None:
                 )
             elif now.step == "game over":
                 print("  ignored: game over")
-            elif isinstance(signal, CardGiven):
+            elif isinstance(signal, (CardGiven, BrutalTactics, StandAndDeliver)):
                 scores[Faction.MARQUISE_BOT] += 1
                 status()
             elif isinstance(signal, KeepRemoved):
@@ -152,6 +154,8 @@ def main() -> None:
                 hits = max(signal.rolls)
                 if signal.vagabond_swords is not None:
                     print(f"  vagabond swords: {signal.vagabond_swords}")
+                if signal.armorers:
+                    hits = 0  # як у resolve_battle: Armorers скасовує влучання від кубика
                 message = f"{defender.value}: remove {hits} in clearing {BATTLE_CLEARING}"
                 step("daylight: battle", message=message, battle=None)
                 step("daylight: move")

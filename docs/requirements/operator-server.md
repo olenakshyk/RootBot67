@@ -19,9 +19,11 @@
 | `end_game()` | `EndGame` | кінець партії | [AUT-6](../autonomy.md#aut-6) |
 | `new_game()` | `NewGame` | «Play again» після кінця гри: нова партія без перезапуску програми | — |
 | `card_given()` | `CardGiven` | гравець мав би дати боту карту → бот отримує ПО | [AUT-5](../autonomy.md#aut-5) |
+| `brutal_tactics()` | `BrutalTactics` | гравець напав на бота й скинув Brutal Tactics → бот отримує ПО | — |
+| `stand_and_deliver()` | `StandAndDeliver` | гравець зіграв проти бота Stand and Deliver! → бот отримує ПО | — |
 | `keep_removed()` | `KeepRemoved` | Keep знищено під час ходу людини: бот забуває, де він був | [AUT-13](../autonomy.md#aut-13) |
 | `order_card(card)` | `OrderCardRevealed` | відкрита карта наказу: масть + вартість крафту | [AUT-1](../autonomy.md#aut-1) |
-| `dice_rolled(rolls, vagabond_swords)` | `DiceRolled` | результат кидка кубиків бою | [AUT-2](../autonomy.md#aut-2), [AUT-3](../autonomy.md#aut-3) |
+| `dice_rolled(rolls, vagabond_swords, armorers=, sappers=)` | `DiceRolled` | результат кидка кубиків бою і карти захисника (Armorers, Sappers) | [AUT-2](../autonomy.md#aut-2), [AUT-3](../autonomy.md#aut-3) |
 | `current_state()` | — | поточний стан бота: крок, чого чекає, рахунок, повідомлення людям, помилка | — |
 
 Для `Orchestrator`: `next_signal()` — наступний сигнал без очікування, `set_status(...)` — оновити стан.
@@ -38,15 +40,18 @@ FastAPI + uvicorn у фоновому потоці програми (`main` за
 | `POST /signals/end-game` | `end_game()` | — | `202` |
 | `POST /signals/new-game` | `new_game()` | — | `202` |
 | `POST /signals/card-given` | `card_given()` | — | `202` |
+| `POST /signals/brutal-tactics` | `brutal_tactics()` | — | `202` |
+| `POST /signals/stand-and-deliver` | `stand_and_deliver()` | — | `202` |
 | `POST /signals/keep-removed` | `keep_removed()` | — | `202` |
 | `POST /signals/order-card` | `order_card(card)` | `{"suit": "fox", "craft_cost": ["mouse", "any"]}` | `202` |
-| `POST /signals/dice` | `dice_rolled(rolls, vagabond_swords)` | `{"rolls": [3, 0], "vagabond_swords": null}` | `202` |
+| `POST /signals/dice` | `dice_rolled(rolls, vagabond_swords, armorers=, sappers=)` | `{"rolls": [3, 0], "vagabond_swords": null, "armorers": false, "sappers": false}` | `202` |
 | `GET /state` | `current_state()` | — | `200`, стан (нижче) |
 | `GET /` | — | — | застосунок оператора (`app/static/`) |
 
 - `suit`: `fox` / `rabbit` / `mouse` / `bird`; `craft_cost`: значення з `fox` / `rabbit` / `mouse` / `any`
   («?», зокрема 4 × `any`), порожній чи відсутній — немає вартості крафту.
-- `rolls`: два кубики `0..3`, порядок неважливий; `vagabond_swords` (≥ 0) лише якщо захищається Бродяга.
+- `rolls`: два кубики `0..3`, порядок неважливий; `vagabond_swords` (≥ 0) лише якщо захищається Бродяга;
+  `armorers`, `sappers` (`true` / `false`, без них `false`): захисник скинув цю карту.
   Застосунок кидає їх сам (`crypto.getRandomValues`, рівномірно 0..3, як 12-гранний кубик із трьома гранями на
   значення) і не дає перекинути; API приймає й кидок, зроблений деінде.
 - Хибне тіло → `422`, сигнал у чергу не потрапляє.
@@ -120,12 +125,12 @@ FastAPI + uvicorn у фоновому потоці програми (`main` за
 | `waiting_for: "your_turn"` з `error` | потрібна допомога (AUT-7) | доробляє крок руками, «Continue the turn» → `your-turn` |
 | `notice` (`kind: "birdsong"`) | повідомлення бота: «оглянув дошку, нарахував N ПО» і смужка до наступного кроку | читає |
 | `waiting_for: "order_card"` | карта наказу | масть і вартість крафту → `order-card` |
-| `waiting_for: "dice"` | бій | «Roll the dice»: застосунок сам кидає два кубики (анімація) й надсилає `dice`; для Бродяги спершу вибрати його мечі |
+| `waiting_for: "dice"` | бій | «Roll the dice»: застосунок сам кидає два кубики (анімація); коли впали, позначити Armorers / Sappers, якщо захисник їх скинув, і «Send to the bot» → `dice`; для Бродяги спершу вибрати його мечі |
 | `waiting_for: null` | бот ходить | тримає руки подалі від дошки |
 | `step: "game over"`, `waiting_for: "new_game"` | кінець гри: переможець, фінальний рахунок | розставляє дошку заново, «Play again» → `new-game` |
 
 На всіх екранах, крім кінця гри: рахунок, `message` («For the players») і «Other signals»: «Card given to bot»
-(`card-given`), «Keep destroyed» (`keep-removed`; зникає, щойно Keep знищено), «End game» (`end-game`, з підтвердженням). Після сигналу кнопка
+(`card-given`), «Brutal Tactics» (`brutal-tactics`), «Stand and Deliver!» (`stand-and-deliver`), «Keep destroyed» (`keep-removed`; зникає, щойно Keep знищено), «End game» (`end-game`, з підтвердженням). Після сигналу кнопка
 неактивна, поки стан бота не зміниться (до 8 с), щоб не надіслати двічі. Без зв'язку сторінка показує останній стан
 і не дає надсилати. Інтерфейс англійською; шрифти лежать у `app/static/vendor/fonts/`.
 Небо на тлі показує пору доби в грі (`app/static/sky.js`): Світанок — ранок, День (зокрема карта наказу й бій) —

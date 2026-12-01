@@ -47,6 +47,18 @@ class CardGiven:
 
 
 @dataclass(frozen=True)
+class BrutalTactics:
+    """Гравець напав на бота й скинув Brutal Tactics (+1 влучання): бот отримує ПО. Бій іде в хід
+    людей, камера карти не бачить."""
+
+
+@dataclass(frozen=True)
+class StandAndDeliver:
+    """Гравець зіграв проти бота Stand and Deliver!: бере верхню карту колоди (руки в бота немає),
+    а бот отримує ПО. Камера карти не бачить."""
+
+
+@dataclass(frozen=True)
 class KeepRemoved:
     """Keep знищено під час ходу людини (тимчасово: AUT-13).
 
@@ -67,9 +79,21 @@ class DiceRolled:
 
     rolls: tuple[int, int]
     vagabond_swords: int | None = None  # непошкоджені мечі, якщо захищається Бродяга
+    armorers: bool = False  # захисник скинув Armorers: влучання від кубика по ньому скасовано
+    sappers: bool = False  # захисник скинув Sappers: +1 влучання по боту
 
 
-Signal = YourTurn | EndGame | NewGame | CardGiven | KeepRemoved | OrderCardRevealed | DiceRolled
+Signal = (
+    YourTurn
+    | EndGame
+    | NewGame
+    | CardGiven
+    | BrutalTactics
+    | StandAndDeliver
+    | KeepRemoved
+    | OrderCardRevealed
+    | DiceRolled
+)
 
 
 @dataclass(frozen=True)
@@ -133,14 +157,27 @@ class OperatorServer:
     def card_given(self) -> None:
         self._signals.put(CardGiven())
 
+    def brutal_tactics(self) -> None:
+        self._signals.put(BrutalTactics())
+
+    def stand_and_deliver(self) -> None:
+        self._signals.put(StandAndDeliver())
+
     def keep_removed(self) -> None:
         self._signals.put(KeepRemoved())
 
     def order_card(self, card: OrderCard) -> None:
         self._signals.put(OrderCardRevealed(card))
 
-    def dice_rolled(self, rolls: tuple[int, int], vagabond_swords: int | None = None) -> None:
-        self._signals.put(DiceRolled(rolls, vagabond_swords))
+    def dice_rolled(
+        self,
+        rolls: tuple[int, int],
+        vagabond_swords: int | None = None,
+        *,
+        armorers: bool = False,
+        sappers: bool = False,
+    ) -> None:
+        self._signals.put(DiceRolled(rolls, vagabond_swords, armorers, sappers))
 
     def current_state(self) -> BotStatus:
         with self._lock:
