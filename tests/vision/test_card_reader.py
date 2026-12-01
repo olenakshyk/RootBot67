@@ -13,7 +13,11 @@ from rootbot.vision.card_reader import CardInfo, CardReader, load_cards
 W, H = 252, 352  # 63 x 88 мм при 4 px/мм
 HEADERS = {"fox_card": (60, 80, 200), "rabbit_card": (80, 200, 230), "bird_card": (170, 160, 60)}
 PARAMS = dict(
-    ratio_test=0.75, ransac_reproj_px=4.0, min_inliers=20, margin=2.0, color_tol=25,
+    ratio_test=0.75,
+    ransac_reproj_px=4.0,
+    min_inliers=20,
+    margin=2.0,
+    color_tol=25,
     max_frame_px=1600,
 )
 
@@ -85,12 +89,12 @@ def test_wrong_header_colour_is_not_confident(reader, references):
 
 
 def test_cards_table():
-    """config/cards.yaml: 52 карти, 13 кожної масті, вартість - лише ті форми, які вміє
-    game.marquise_bot.recruits: 4 x any, по одній fox/rabbit/mouse, 1-3 однієї масті, або нічого."""
+    """config/cards.yaml: 53 карти (птахів 14, інших мастей по 13), вартість - лише ті форми,
+    які вміє game.marquise_bot.recruits: 4 x any, по одній fox/rabbit/mouse, 1-3 однієї масті
+    або нічого."""
     cards = load_cards(ROOT / "config" / "cards.yaml")
-    assert sum(c.count for c in cards.values()) == 52
-    for suit in (Suit.FOX, Suit.RABBIT, Suit.MOUSE, Suit.BIRD):
-        assert sum(c.count for c in cards.values() if c.card.suit == suit) == 13
+    per_suit = {s: sum(c.count for c in cards.values() if c.card.suit == s) for s in Suit}
+    assert per_suit == {Suit.FOX: 13, Suit.RABBIT: 13, Suit.MOUSE: 13, Suit.BIRD: 14, Suit.ANY: 0}
     clearing_suits = {Suit.FOX, Suit.RABBIT, Suit.MOUSE}
     for c in cards.values():
         cost = c.card.craft_cost

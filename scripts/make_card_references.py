@@ -10,7 +10,7 @@
     python scripts/make_card_references.py
     python scripts/make_card_references.py --photos data/raw_data/cards --out data/reference/cards
 
-Перевіряє, що кількість кожної карти на фото дорівнює count у config/cards.yaml.
+Перевіряє, що кожна карта з config/cards.yaml є на фото хоча б раз і не більше count разів.
 """
 
 import argparse
@@ -34,7 +34,11 @@ def main() -> None:
     ap.add_argument("--cards", type=Path, default=ROOT / "config" / "cards.yaml")
     ap.add_argument("--out", type=Path, default=ROOT / "data" / "reference" / "cards")
     ap.add_argument(
-        "--size-mm", type=float, nargs=2, default=(63.0, 88.0), metavar=("W", "H"),
+        "--size-mm",
+        type=float,
+        nargs=2,
+        default=(63.0, 88.0),
+        metavar=("W", "H"),
         help="card size in mm (measure with a ruler)",
     )
     ap.add_argument("--px-per-mm", type=float, default=6.0)
@@ -55,21 +59,26 @@ def main() -> None:
         got = [len(r) for r in detected]
         if want != got:
             raise SystemExit(f"{photo}: cards per row in layout {want}, found {got}")
-        for ids, quads in zip(rows, detected):
-            for card_id, quad in zip(ids, quads):
+        for ids, quads in zip(rows, detected, strict=True):
+            for card_id, quad in zip(ids, quads, strict=True):
                 if card_id not in cards:
                     raise SystemExit(f"{photo}: unknown card id {card_id!r}")
                 found[card_id].append((photo, quad, img))
         print(f"{photo}: {sum(got)} cards in {len(got)} rows")
 
-    # Кількість кожної карти на фото = count у таблиці
+    # Кожна карта є на фото (потрібен еталон), але не більше копій, ніж у таблиці
     wrong = {
         i: (len(found.get(i, [])), c["count"])
         for i, c in cards.items()
-        if len(found.get(i, [])) != c["count"]
+        if not 1 <= len(found.get(i, [])) <= c["count"]
     }
     if wrong:
-        raise SystemExit(f"photo count != count in {a.cards.name} (id: found, table): {wrong}")
+        raise SystemExit(
+            f"photo count not in 1..count of {a.cards.name} (id: found, table): {wrong}"
+        )
+    for i, c in cards.items():
+        if len(found[i]) < c["count"]:
+            print(f"note: {i}: {len(found[i])} of {c['count']} copies on the photos")
 
     # 3-4. Вирізати, вирівняти, зберегти
     (a.out / "copies").mkdir(parents=True, exist_ok=True)

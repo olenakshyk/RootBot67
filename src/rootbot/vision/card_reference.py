@@ -83,7 +83,8 @@ def _join_pieces(blobs: list, aspect: float, tol: float) -> list:
     joined = True
     while joined:
         joined = False
-        for i, j in ((i, j) for i in range(len(blobs)) for j in range(i + 1, len(blobs))):
+        pairs = [(i, j) for i in range(len(blobs)) for j in range(i + 1, len(blobs))]
+        for i, j in pairs:
             a, b = blobs[i], blobs[j]
             if any(_card_like(order_corners(x), aspect, tol) for x in (a, b)):
                 continue  # ціла карта не склеюється ні з чим

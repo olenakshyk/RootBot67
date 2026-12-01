@@ -63,8 +63,8 @@ def test_finds_every_card_by_rows(photo):
     img, truth = photo
     rows = sort_into_rows(find_cards(img, scale=0.5, aspect=ASPECT))
     assert [len(r) for r in rows] == [3, 3]
-    for found_row, true_row in zip(rows, truth):
-        for found, true in zip(found_row, true_row):
+    for found_row, true_row in zip(rows, truth, strict=True):
+        for found, true in zip(found_row, true_row, strict=True):
             # кути з точністю ~3 % ширини карти (кути карти після масштабу маски)
             assert np.abs(found - true).max() < 0.03 * CARD_W, (found, true)
 

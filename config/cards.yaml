@@ -10,9 +10,10 @@
 #               [] = no craft cost (Ambush, Spy)
 #   count:      copies in our deck
 #
-# Not in our deck: Dominance x4 (removed for the bot), Foxfolk Steel (fox) and the second
-# bird Ambush. Spy x4 (one per suit) are extra cards, not part of the 54-card base deck.
-# Total: 52 cards.
+# Not in our deck: Dominance x4 (removed for the bot), Foxfolk Steel (fox, lost).
+# Spy x4 (one per suit) are extra cards, not part of the 54-card base deck.
+# The second bird Ambush is not on the photos, its reference is the first copy.
+# Total: 53 cards.
 
 cards:
   # --- fox (13) ---
@@ -52,7 +53,7 @@ cards:
   - {id: ambush_mouse, name: Ambush!, suit: mouse, craft_cost: [], count: 1}
   - {id: spy_mouse, name: Spy, suit: mouse, craft_cost: [], count: 1}
 
-  # --- bird (13) ---
+  # --- bird (14) ---
   - {id: armorers, name: Armorers, suit: bird, craft_cost: [fox], count: 2}
   - {id: sappers, name: Sappers, suit: bird, craft_cost: [mouse], count: 2}
   - {id: brutal_tactics, name: Brutal Tactics, suit: bird, craft_cost: [fox, fox], count: 2}
@@ -61,5 +62,5 @@ cards:
   - {id: crossbow_bird, name: Crossbow, suit: bird, craft_cost: [fox], count: 1}
   - {id: birdy_bindle, name: Birdy Bindle, suit: bird, craft_cost: [mouse], count: 1}
   - {id: woodland_runners, name: Woodland Runners, suit: bird, craft_cost: [rabbit], count: 1}
-  - {id: ambush_bird, name: Ambush!, suit: bird, craft_cost: [], count: 1}
+  - {id: ambush_bird, name: Ambush!, suit: bird, craft_cost: [], count: 2}
   - {id: spy_bird, name: Spy, suit: bird, craft_cost: [], count: 1}
