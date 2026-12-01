@@ -27,6 +27,7 @@ JOINTS = 7  # xArm 7
 MODE_POSITION = 0  # звичайні рухи з коду
 MODE_FREEDRIVE = 2  # рука вільна, її ведуть руками (навчання поз)
 STATE_READY = 0
+STATE_STOP = 4  # зупинити рух; щоб рухатися знову, потрібен set_state(STATE_READY)
 
 
 class ArmError(RuntimeError):
@@ -84,6 +85,7 @@ class XArm:
 
     Кожна команда SDK повертає код; ненульовий — ArmError з кодом помилки контролера.
     home_joints None — додому не їздити (поза ще не навчена): краще стояти, ніж їхати навмання.
+    lift(): прямий рух кінця руки вгору (set_position, лінійно), не вище max_z_mm.
     """
 
     def __init__(
@@ -92,11 +94,21 @@ class XArm:
         *,
         speed_deg_s: float,
         acc_deg_s2: float,
+        lift_mm: float,
+        lift_speed_mm_s: float,
+        lift_acc_mm_s2: float,
+        max_z_mm: float,
+        home_speed_deg_s: float,
         home_joints: list[float] | None = None,
     ) -> None:
         self.api = api
         self.speed_deg_s = speed_deg_s
         self.acc_deg_s2 = acc_deg_s2
+        self.lift_mm = lift_mm
+        self.lift_speed_mm_s = lift_speed_mm_s
+        self.lift_acc_mm_s2 = lift_acc_mm_s2
+        self.max_z_mm = max_z_mm
+        self.home_speed_deg_s = home_speed_deg_s
         self.home_joints = home_joints
         if api.error_code:
             raise ArmError(
@@ -142,10 +154,40 @@ class XArm:
         )
 
     def home(self) -> None:
+        """Спершу lift(), потім у home повільно (home_speed_deg_s)."""
+        self.lift()
         if self.home_joints is None:
             log.warning("XArm: robot.home_joints_deg is not set, staying in place")
             return
-        self.move_joints(self.home_joints)
+        self.move_joints(self.home_joints, speed_deg_s=self.home_speed_deg_s)
+
+    def lift(self) -> None:
+        """Вгору на lift_mm від поточної пози, не вище max_z_mm; орієнтація та x, y ті самі."""
+        x, y, z, roll, pitch, yaw = self.tcp_pose()
+        target_z = min(z + self.lift_mm, self.max_z_mm)
+        if target_z <= z:
+            log.info(f"XArm: lift skipped, z {z:.0f} mm is already at the limit {self.max_z_mm}")
+            return
+        log.info(f"XArm: lift z {z:.0f} -> {target_z:.0f} mm at {self.lift_speed_mm_s} mm/s")
+        self._call(
+            "set_position",
+            x=x,
+            y=y,
+            z=target_z,
+            roll=roll,
+            pitch=pitch,
+            yaw=yaw,
+            speed=self.lift_speed_mm_s,
+            mvacc=self.lift_acc_mm_s2,
+            wait=True,
+            is_radian=False,
+        )
+
+    def stop(self) -> None:
+        """Зупинити рух на місці (set_state 4): перериває й команду, яку контролер ще виконує,
+        напр. після Ctrl+C під час move_joints(wait=True)."""
+        log.warning("XArm: stop")
+        self._call("set_state", STATE_STOP)
 
     def freedrive(self, on: bool) -> None:
         """Freedrive: руку можна вести руками (навчання поз). Вимкнути перед рухами з коду."""
@@ -197,6 +239,11 @@ def create_arm(cfg: dict) -> Arm:
             api,
             speed_deg_s=r["joint_speed_deg_s"],
             acc_deg_s2=r["joint_acc_deg_s2"],
+            lift_mm=r["lift_mm"],
+            lift_speed_mm_s=r["lift_speed_mm_s"],
+            lift_acc_mm_s2=r["acc_mm_s2"],
+            max_z_mm=r["workspace_mm"]["z"][1],
+            home_speed_deg_s=r["home_speed_deg_s"],
             home_joints=r.get("home_joints_deg"),
         )
     except ArmError as e:

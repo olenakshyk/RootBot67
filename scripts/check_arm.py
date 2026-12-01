@@ -39,6 +39,9 @@ def main() -> None:
             nudge(arm, int(a.nudge[0]), a.nudge[1], cfg["robot"]["debug_joint_speed_deg_s"])
         if a.freedrive:
             freedrive(arm)
+    except BaseException:
+        arm.stop()  # Ctrl+C під час руху: контролер інакше доїде вже надіслану команду
+        raise
     finally:
         arm.close()
 
