@@ -211,8 +211,62 @@ def test_failed_step_retries_then_waits_for_human():
 def test_card_given_scores_when_idle():
     o, fakes, server = make([BEFORE_BATTLE])
     server.card_given()
-    tick_until(o, lambda: o.ctx.cards_given == 0)
+    tick_until(o, lambda: not o.ctx.bonus_scores)
     assert o.ctx.state.scores[BOT] == 1
+
+
+def test_card_scores_between_turns_add_up():
+    o, fakes, server = make([BEFORE_BATTLE])
+    server.brutal_tactics()
+    server.stand_and_deliver()
+    server.card_given()
+    tick_until(o, lambda: not o.ctx.bonus_scores)
+    assert o.ctx.state.scores[BOT] == 3
+
+
+def record_messages(server):
+    """Усі повідомлення людям (message), які Orchestrator ставив у статус."""
+    messages = []
+    set_status = server.set_status
+
+    def spy(**changes):
+        if "message" in changes:
+            messages.append(changes["message"])
+        set_status(**changes)
+
+    server.set_status = spy
+    return messages
+
+
+def battle(observations, rolls, **cards):
+    """Хід із боєм на галявині 1 (карта лиса) з кидком rolls і картами захисника cards."""
+    o, fakes, server = make(observations)
+    messages = record_messages(server)
+    server.your_turn()
+    tick_until(o, waiting(server, "order_card"))
+    server.order_card(FOX_1)
+    tick_until(o, waiting(server, "dice"))
+    server.dice_rolled(rolls, **cards)
+    tick_until(o, waiting(server, "your_turn"))
+    return o, fakes, messages
+
+
+def test_battle_scores_for_enemy_buildings():
+    with_building = obs(
+        {
+            C(1): {BOT: PieceCounts(warriors=5), EYRIE: PieceCounts(warriors=1, buildings=1)},
+            C(2): {EYRIE: PieceCounts(warriors=2)},
+        }
+    )
+    o, fakes, messages = battle([with_building, AFTER_BATTLE], (3, 0))
+    assert o.ctx.state.scores[BOT] == 3  # Світанок 2 + будівля 1
+    assert f"{EYRIE.value}: remove 2 in clearing 1 (1 of them buildings or tokens)" in messages
+
+
+def test_defender_cards_change_the_battle():
+    o, fakes, messages = battle([BEFORE_BATTLE, AFTER_BATTLE], (3, 1), armorers=True, sappers=True)
+    assert f"{EYRIE.value}: remove 0 in clearing 1" in messages
+    assert fakes.calls.count(f"move {center(o, 1)} -> {SUPPLY}") == 2  # 1 з кубика + 1 Sappers
 
 
 def test_keep_removed_by_operator():
@@ -268,7 +322,7 @@ def test_score_token_is_moved(track):
     o, fakes, server = make([BEFORE_BATTLE])
     o.planner.score_track = track
     server.card_given()
-    tick_until(o, lambda: o.ctx.cards_given == 0)
+    tick_until(o, lambda: not o.ctx.bonus_scores)
     assert fakes.calls == [f"move {track[0]} -> {track[1]}"]
 
 
