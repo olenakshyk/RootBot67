@@ -5,19 +5,21 @@
 Три публічні кроки, у такому порядку (цикли й ліміт спроб веде Orchestrator):
 1. add_frames(frames, target) — покриття, лише гомографія (board_detector), без моделі.
    Ціль огляду — BoardMask (уся дошка, галявини, розширені на vision.clearing_margin,
-   або інша маска). Повертає RecheckRequest("not visible", uncovered=маска непокритого),
+   або інша маска). Повертає RecheckRequest([NOT_VISIBLE], uncovered=маска непокритого),
    поки кадри покривають менше vision.min_coverage цілі, або None. Кадри накопичуються;
    новий огляд починається з `target` або першим add_frames після detect().
 2. detect() — перевіряє покриття (неповне — попередження в лог, розпізнає з тим, що є) і запускає
    модель (PieceDetectorModel) один раз на всіх накопичених кадрах. Повертає чернетку
-   спостереження й RecheckRequest з причин якості — або None: "disagree" (кадри дають різну
-   кількість фігурок на галявині), "low confidence" (рамки з впевненістю між min_confidence
-   і sure_confidence).
+   спостереження й один RecheckRequest з усіма сумнівними галявинами — або None. Причини
+   (список reasons, у такому порядку): DISAGREE (кадри дають різну кількість фігурок на галявині),
+   LOW_CONFIDENCE (рамки з впевненістю між min_confidence і sure_confidence).
 3. refine(observation, frames) — лише після detect(): розпізнає нові кадри й оновлює галявини,
    які на них видно цілком.
 
-Рамка -> точка основи -> мм дошки -> галявина, у колі якої точка (поза галявинами — ігнор).
+Рамка -> точка основи -> мм дошки -> найближча галявина (види ON_CLEARINGS, точки в межах дошки).
 Та сама фігурка з різних кадрів (фракція, вид, ближче за vision.merge_mm) — одна фігурка.
+Точки фігурок з `pieces` по фракціях — у `positions`; точки всіх фігурок галявини разом з Keep —
+у `occupied`.
 
 Ще не зроблено: маркери рахунку -> scores, запас котів на планшеті бота, поза дошки в базі робота.
 """
@@ -25,7 +27,6 @@
 from __future__ import annotations
 
 import logging
-import math
 from collections import Counter
 from dataclasses import dataclass, field, replace
 
@@ -34,7 +35,7 @@ from rootbot.game.board import Board
 from rootbot.vision.board_detector import BoardDetector, BoardHomography, create_board_detector
 from rootbot.vision.board_mask import BoardMask
 from rootbot.vision.camera import Frame
-from rootbot.vision.observation import BoardObservation, RecheckRequest
+from rootbot.vision.observation import BoardObservation, RecheckReason, RecheckRequest
 from rootbot.vision.piece_detector_model import PieceDetectorModel
 
 log = logging.getLogger(__name__)
@@ -47,6 +48,7 @@ COUNTED = {
     PieceKind.TOKEN: "tokens",
     PieceKind.PAWN: "pawn",
 }
+ON_CLEARINGS = {*COUNTED, PieceKind.KEEP}  # види, що стоять на галявинах
 
 
 @dataclass(frozen=True)
@@ -101,16 +103,15 @@ class Detector:
         self.mask_mm_per_px = mask_mm_per_px
         self._target = self.board_mask()  # що треба побачити в поточному огляді
         self._views: list[View] = []  # кадри поточного огляду
-        self._detected = (
-            False  # detect() уже був: refine() дозволено, add_frames() почне новий огляд
-        )
+        # detect() уже був: refine() дозволено, add_frames() почне новий огляд
+        self._detected = False
 
     # --- огляд ---
 
     def add_frames(
         self, frames: list[Frame], *, target: BoardMask | None = None
     ) -> RecheckRequest | None:
-        """Додати кадри огляду. Повертає, чого ще не видно ("not visible"), або None — ціль покрито.
+        """Додати кадри огляду. Повертає, чого ще не видно (NOT_VISIBLE), або None — ціль покрито.
 
         `target` починає новий огляд з цією ціллю; без нього кадри додаються до поточного огляду,
         а після detect() починається новий огляд усієї дошки."""
@@ -121,7 +122,7 @@ class Detector:
         uncovered = self._uncovered()
         if uncovered is None:
             return None
-        return RecheckRequest(self._touching(uncovered), "not visible", uncovered)
+        return RecheckRequest(self._touching(uncovered), [RecheckReason.NOT_VISIBLE], uncovered)
 
     def detect(self) -> Result:
         """Розпізнати накопичені кадри огляду (модель — один раз на всіх)."""
@@ -137,7 +138,10 @@ class Detector:
         if not self._detected:
             raise RuntimeError("Detector.refine() before detect()")
         copy = replace(
-            observation, pieces=dict(observation.pieces), positions=dict(observation.positions)
+            observation,
+            pieces=dict(observation.pieces),
+            positions=dict(observation.positions),
+            occupied=dict(observation.occupied),
         )
         return self._observe(copy, self._find_boards(frames))
 
@@ -207,6 +211,8 @@ class Detector:
             for box in frame_boxes:
                 if box.faction is None or box.confidence < self.min_confidence:
                     continue  # нічиє (кубик) — не фігурка на галявині
+                if box.kind not in ON_CLEARINGS:
+                    continue  # маркер рахунку стоїть на доріжці рахунку
                 point = view.to_board_mm(*box.base_px())
                 clearing = self._clearing_at(point)
                 if clearing is not None:
@@ -216,10 +222,11 @@ class Detector:
         return located
 
     def _clearing_at(self, point: BoardPoint) -> ClearingId | None:
-        for c in self.board.clearings.values():
-            if _dist(point, c.center) <= c.radius_mm:
-                return c.id
-        return None
+        """Найближча до точки галявина; None — точка поза дошкою."""
+        w, h = self.board_detector.board_size_mm
+        if not (0 <= point.x <= w and 0 <= point.y <= h):
+            return None
+        return min(self.board.clearings.values(), key=lambda c: point.distance_to(c.center)).id
 
     def _merge(self, located: list[_Located]) -> list[_Piece]:
         """Та сама фігурка з різних кадрів (фракція, вид, поруч) — одна."""
@@ -231,7 +238,7 @@ class Detector:
                     for p in pieces
                     if (p.clearing, p.faction, p.kind) == (r.clearing, r.faction, r.kind)
                     and r.frame not in p.frames
-                    and _dist(r.point, p.point()) <= self.merge_mm
+                    and r.point.distance_to(p.point()) <= self.merge_mm
                 ),
                 None,
             )
@@ -245,13 +252,18 @@ class Detector:
     def _fill(
         self, observation: BoardObservation, pieces: list[_Piece], clearings: set[ClearingId]
     ) -> None:
-        """Записати кількості й позиції фігурок для `clearings` (інші галявини не чіпати)."""
+        """Записати кількості, позиції й зайняті точки фігурок і Keep для `clearings`
+        (інші галявини не чіпати)."""
         for clearing in clearings:
             observation.pieces[clearing] = {}
             observation.positions[clearing] = {}
+            observation.occupied[clearing] = []
+        if observation.keep_clearing in clearings:
+            observation.keep_clearing = None
         for piece in pieces:
             if piece.clearing not in clearings:
                 continue
+            observation.occupied[piece.clearing].append(piece.point())
             if piece.kind is PieceKind.KEEP:
                 observation.keep_clearing = piece.clearing
                 continue
@@ -267,13 +279,13 @@ class Detector:
     def _quality_recheck(
         self, located: list[_Located], views: list[View], covered: set[ClearingId]
     ) -> RecheckRequest | None:
+        """Усі сумнівні галявини одним запитом; reasons — їхні причини: DISAGREE, LOW_CONFIDENCE."""
         disagree = self._disagreeing(located, views) & covered
-        if disagree:
-            return RecheckRequest(sorted(disagree), "disagree")
         low = {r.clearing for r in located if r.confidence < self.sure_confidence} & covered
-        if low:
-            return RecheckRequest(sorted(low), "low confidence")
-        return None
+        if not disagree | low:
+            return None
+        found = ((RecheckReason.DISAGREE, disagree), (RecheckReason.LOW_CONFIDENCE, low))
+        return RecheckRequest(sorted(disagree | low), [reason for reason, where in found if where])
 
     def _disagreeing(self, located: list[_Located], views: list[View]) -> set[ClearingId]:
         """Галявини, на яких кадри, що бачать їх цілком, дають різну кількість фігурок."""
@@ -285,10 +297,6 @@ class Detector:
                 )
                 counts.setdefault(clearing, []).append(counter)
         return {c for c, per_frame in counts.items() if any(x != per_frame[0] for x in per_frame)}
-
-
-def _dist(a: BoardPoint, b: BoardPoint) -> float:
-    return math.dist((a.x, a.y), (b.x, b.y))
 
 
 def create_detector(cfg: dict, board: Board, model: PieceDetectorModel) -> Detector:

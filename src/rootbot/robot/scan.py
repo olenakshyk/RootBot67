@@ -7,8 +7,8 @@
 яку частину дошки з неї видно і які галявини цілком. Рух — за кутами суглобів з бібліотеки,
 без оберненої кінематики під час гри. Вибір пози:
 - scan(None) — лише початкова поза (перша в бібліотеці);
-- "not visible" — жадібно пози, що найбільше перекривають request.uncovered, поки є що додати;
-- інші причини ("disagree", "low confidence", "after battles") — пози, з яких вказані галявини
+- NOT_VISIBLE — жадібно пози, що найбільше перекривають request.uncovered, поки є що додати;
+- інші причини (DISAGREE, LOW_CONFIDENCE, AFTER_BATTLES, NEEDS_SCAN) — пози, з яких вказані галявини
   видно цілком; лише ті, що ще не використовувались у цьому огляді (той самий вид не допоможе).
 Жодна поза не допомагає — порожній список кадрів, Orchestrator більше не перепитує.
 
@@ -16,7 +16,8 @@
 (кожен суглоб не більше camera.direct_step_deg). Більші — через початкову позу: переходи
 початкова <-> поза бібліотеки перевірив explore_scan_poses.py. Якщо рука далі від початкової
 пози, ніж camera.max_joint_step_deg (наприклад, після place), — ArmError, рука не рухається.
-Огляд — від scan(None) або запиту не з переглядів (наприклад, "after battles") до наступного такого.
+Огляд — від scan(None) або запиту не лише з переглядів (наприклад, AFTER_BATTLES)
+до наступного такого.
 Скільки разів переглядати — camera.max_rechecks, цикл веде Orchestrator.
 
 Режим debug (logging.level: debug): кожен кадр зберігається в теку поруч із файлом логу
@@ -42,12 +43,12 @@ from rootbot.robot.arm import Arm, ArmError
 from rootbot.robot.scan_poses import ScanPose, joint_step, load_scan_poses
 from rootbot.vision.board_mask import BoardMask
 from rootbot.vision.camera import Camera, Frame
-from rootbot.vision.observation import RecheckRequest
+from rootbot.vision.observation import RecheckReason, RecheckRequest
 
 log = logging.getLogger(__name__)
 
 # причини переглядів у межах одного огляду; решта запитів починає новий огляд
-RECHECKS = ("not visible", "disagree", "low confidence")
+RECHECKS = {RecheckReason.NOT_VISIBLE, RecheckReason.DISAGREE, RecheckReason.LOW_CONFIDENCE}
 
 
 class Scanner:
@@ -74,12 +75,13 @@ class Scanner:
 
     def scan(self, request: RecheckRequest | None = None) -> list[Frame]:
         """Огляд з початкової пози або перегляд того, що просить детектор."""
-        if request is None or request.reason not in RECHECKS:
+        if request is None or not set(request.reasons) <= RECHECKS:
             self._used = set()
         if request is None:
             log.info("scan: board")
         else:
-            log.info(f"scan: clearings {request.clearings} ({request.reason})")
+            reasons = ", ".join(r.value for r in request.reasons)
+            log.info(f"scan: clearings {request.clearings} ({reasons})")
         if self.poses:
             poses = self.choose(request)
             frames = [self.shoot(pose) for pose in poses]
@@ -95,7 +97,7 @@ class Scanner:
         """Пози для огляду чи перегляду (рука не рухається)."""
         if request is None:
             poses = [self.poses[0]]
-        elif request.reason == "not visible" and request.uncovered is not None:
+        elif RecheckReason.NOT_VISIBLE in request.reasons and request.uncovered is not None:
             poses = self._covering(request.uncovered)
         else:
             poses = self._seeing(request.clearings)
@@ -168,13 +170,15 @@ class Scanner:
             path = self.frames_dir / f"{name}_frame_{i}.jpg"
             cv2.imwrite(str(path), frame, [cv2.IMWRITE_JPEG_QUALITY, 95])
         meta = {
-            "reason": "board" if request is None else request.reason,
+            "reasons": ["board"] if request is None else [r.value for r in request.reasons],
             "clearings": [] if request is None else [int(c) for c in request.clearings],
             "poses": [p.name for p in poses],
             "frames": len(frames),
             "time": f"{datetime.now():%Y-%m-%d %H:%M:%S}",
         }
-        (self.frames_dir / f"{name}.yaml").write_text(yaml.safe_dump(meta, allow_unicode=True))
+        (self.frames_dir / f"{name}.yaml").write_text(
+            yaml.safe_dump(meta, allow_unicode=True), encoding="utf-8"
+        )
         log.debug(f"scan: {len(frames)} frames saved to {self.frames_dir}/{name}_*")
 
 
