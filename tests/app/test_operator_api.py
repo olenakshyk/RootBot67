@@ -13,6 +13,7 @@ from rootbot.app.operator_ui import (
     KeepRemoved,
     OperatorServer,
     OrderCardRevealed,
+    WaitingFor,
     YourTurn,
 )
 from rootbot.common.errors import TemporaryError
@@ -21,7 +22,12 @@ from rootbot.common.types import Faction, OrderCard, Suit
 
 @pytest.fixture
 def server():
-    return OperatorServer()
+    return OperatorServer(die_max=3)
+
+
+def waiting(server, what):
+    server.set_status(waiting_for=what)
+    return server
 
 
 @pytest.fixture
@@ -37,24 +43,37 @@ def signals(server):
 
 
 def test_simple_signals_in_order(client, server):
-    for path in ("your-turn", "card-given", "keep-removed", "end-game"):
+    waiting(server, WaitingFor.YOUR_TURN)
+    for path in ("card-given", "keep-removed", "your-turn", "end-game"):
         assert client.post(f"/signals/{path}").status_code == 202
-    assert signals(server) == [YourTurn(), CardGiven(), KeepRemoved(), EndGame()]
+    assert signals(server) == [CardGiven(), KeepRemoved(), YourTurn(), EndGame()]
+
+
+def test_signal_not_awaited_is_409(client, server):
+    r = client.post("/signals/your-turn")
+    assert r.status_code == 409
+    assert "YourTurn rejected" in r.json()["detail"]
+    waiting(server, WaitingFor.ORDER_CARD)
+    assert client.post("/signals/dice", json={"rolls": [1, 2]}).status_code == 409
+    assert signals(server) == []
 
 
 def test_order_card(client, server):
+    waiting(server, WaitingFor.ORDER_CARD)
     r = client.post("/signals/order-card", json={"suit": "fox", "craft_cost": ["mouse", "any"]})
     assert r.status_code == 202
     assert signals(server) == [OrderCardRevealed(OrderCard(Suit.FOX, (Suit.MOUSE, Suit.ANY)))]
 
 
 def test_order_card_four_any(client, server):
+    waiting(server, WaitingFor.ORDER_CARD)
     r = client.post("/signals/order-card", json={"suit": "bird", "craft_cost": ["any"] * 4})
     assert r.status_code == 202
     assert signals(server) == [OrderCardRevealed(OrderCard(Suit.BIRD, (Suit.ANY,) * 4))]
 
 
 def test_order_card_without_craft_cost(client, server):
+    waiting(server, WaitingFor.ORDER_CARD)
     assert client.post("/signals/order-card", json={"suit": "bird"}).status_code == 202
     assert signals(server) == [OrderCardRevealed(OrderCard(Suit.BIRD, ()))]
 
@@ -69,12 +88,15 @@ def test_order_card_without_craft_cost(client, server):
     ],
 )
 def test_bad_order_card(client, server, body):
+    waiting(server, WaitingFor.ORDER_CARD)
     assert client.post("/signals/order-card", json=body).status_code == 422
     assert signals(server) == []
 
 
 def test_dice(client, server):
+    waiting(server, WaitingFor.DICE)
     assert client.post("/signals/dice", json={"rolls": [3, 0]}).status_code == 202
+    waiting(server, WaitingFor.DICE)
     r = client.post("/signals/dice", json={"rolls": [1, 2], "vagabond_swords": 2})
     assert r.status_code == 202
     assert signals(server) == [DiceRolled((3, 0)), DiceRolled((1, 2), 2)]
@@ -91,6 +113,7 @@ def test_dice(client, server):
     ],
 )
 def test_bad_dice(client, server, body):
+    waiting(server, WaitingFor.DICE)
     assert client.post("/signals/dice", json=body).status_code == 422
     assert signals(server) == []
 
@@ -105,7 +128,7 @@ def test_state(client, server):
     }
     server.set_status(
         step="idle",
-        waiting_for="your_turn",
+        waiting_for=WaitingFor.YOUR_TURN,
         scores={Faction.MARQUISE_BOT: 7, Faction.EYRIE: 3},
         message="remove 2 warriors",
     )
@@ -136,6 +159,7 @@ def _cfg(port=0):
 
 
 def test_background_thread(server):
+    waiting(server, WaitingFor.YOUR_TURN)
     api = start_operator_api(server, _cfg())
     try:
         base = f"http://127.0.0.1:{api.port}"

@@ -17,11 +17,12 @@ import time
 from http import HTTPStatus
 
 import uvicorn
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from rootbot.app.operator_ui import OperatorServer
+from rootbot.app.operator_ui import OperatorServer, SignalRejected
 from rootbot.common.errors import TemporaryError
 from rootbot.common.types import OrderCard, Suit
 from rootbot.game.marquise_bot import DIE_FACES
@@ -56,6 +57,11 @@ def create_app(server: OperatorServer, cors_origins: list[str] | None = None) ->
         )
 
     accepted = HTTPStatus.ACCEPTED  # сигнал у черзі; що з ним зробив бот — у /state
+
+    @app.exception_handler(SignalRejected)
+    def rejected(request: Request, e: SignalRejected) -> JSONResponse:
+        # бот зараз чекає іншого сигналу (FR-S5) або вже прийняв цей (подвійний тап, FR-S6)
+        return JSONResponse({"detail": str(e)}, status_code=HTTPStatus.CONFLICT)
 
     @app.post("/signals/your-turn", status_code=accepted)
     def your_turn() -> None:
