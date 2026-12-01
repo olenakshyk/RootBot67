@@ -74,7 +74,7 @@ pick(точка A) → place(точка B)
 
 ```text
 src/rootbot/robot/
-├── arm.py         # Arm (протокол, home()), MockArm (рухи в лог), XArm (через SDK; заплановано)
+├── arm.py         # Arm (протокол: home(), lift(), stop()), MockArm (рухи в лог), XArm (через SDK; заплановано)
 ├── transforms.py  # перетворення поз і точок (камера ↔ фланець ↔ база ↔ дошка)
 ├── hand_eye.py    # (заплановано) hand-eye калібрування: поза камери в базі з пози фланця
 ├── scan.py        # оглядові пози, знімання на зупинці
