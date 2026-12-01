@@ -74,6 +74,18 @@ board:
   warp_px_per_mm: 2
   board_to_robot_file: config/calibration/board_to_robot.yaml
 
+cards:                       # order card reading (V5, #37), vision/card_reader.py
+  table: config/cards.yaml   # id, name, suit, craft cost, count of each card
+  # One straightened image per card id, made by scripts/make_card_references.py (not committed)
+  reference_dir: data/reference/cards
+  reader:                    # TBD: tune on real frames from the card holder
+    ratio_test: 0.75         # Lowe's ratio test for keypoint matches
+    ransac_reproj_px: 4.0    # RANSAC inlier threshold, reference image px
+    min_inliers: 20          # fewer -> no card on the frame
+    margin: 2.0              # best card needs this many times the inliers of the second best
+    color_tol: 25            # max header colour difference from the reference (a, b in Lab)
+    max_frame_px: 1600       # longer frames are scaled down first (speed)
+
 vision:
   piece_model:               # vision/piece_detector_model.py; created once at startup
     type: stub               # stub | yolo
