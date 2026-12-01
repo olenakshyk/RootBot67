@@ -1,4 +1,5 @@
-"""XArm з фейковим XArmAPI: справжня рука й SDK не потрібні. MockArm: безпечне завершення."""
+"""XArm з фейковим XArmAPI: справжня рука й SDK не потрібні. Безпечне завершення (stop, lift,
+home спершу піднімає руку) - і для XArm, і для MockArm."""
 
 import logging
 import sys
@@ -19,6 +20,7 @@ class FakeAPI:
         self.fail = set(fail)  # назви команд, що повертають ненульовий код
         self.calls = []
         self.angles = list(START)
+        self.pose = [431.2, 23.3, 201.9, -176.1, 18.2, -83.2]
         self.connected = True
         self.disconnected = False
 
@@ -49,7 +51,14 @@ class FakeAPI:
         return 0
 
     def get_position(self, is_radian):
-        return self._code("get_position"), [431.2, 23.3, 701.9, -176.1, 18.2, -83.2]
+        return self._code("get_position"), list(self.pose)
+
+    def set_position(self, x, y, z, roll, pitch, yaw, speed, mvacc, wait, is_radian):
+        self.calls.append(("set_position", [x, y, z, roll, pitch, yaw], speed, wait))
+        if "set_position" in self.fail:
+            return 1
+        self.pose = [x, y, z, roll, pitch, yaw]
+        return 0
 
     def get_inverse_kinematics(self, pose, input_is_radian, return_is_radian):
         if "get_inverse_kinematics" in self.fail:
@@ -61,7 +70,12 @@ class FakeAPI:
 
 
 def xarm(api, **kw):
-    return XArm(api, speed_deg_s=20, acc_deg_s2=200, **kw)
+    lift = dict(lift_mm=50, lift_speed_mm_s=30, lift_acc_mm_s2=500, max_z_mm=400)
+    return XArm(api, speed_deg_s=20, acc_deg_s2=200, home_speed_deg_s=10, **(lift | kw))
+
+
+def motions(api):
+    return [c for c in api.calls if c[0] in ("set_servo_angle", "set_position", "set_state")]
 
 
 def test_enables_motion_in_position_mode():
@@ -113,6 +127,77 @@ def test_home_to_taught_pose():
     assert api.angles == [1.0] * 7
 
 
+def test_home_lifts_first_then_moves_slowly():
+    api = FakeAPI()
+    arm = xarm(api, home_joints=[1.0] * 7)
+    api.calls.clear()
+    arm.home()
+    up = [431.2, 23.3, 251.9, -176.1, 18.2, -83.2]
+    assert motions(api) == [
+        ("set_position", up, 30, True),
+        ("set_servo_angle", [1.0] * 7, 10, True),
+    ]
+
+
+def test_home_without_taught_pose_still_lifts():
+    api = FakeAPI()
+    arm = xarm(api)
+    api.calls.clear()
+    arm.home()
+    assert [c[0] for c in motions(api)] == ["set_position"]
+
+
+def test_lift_goes_straight_up_keeping_x_y_and_orientation():
+    api = FakeAPI()
+    xarm(api).lift()
+    assert api.pose == [431.2, 23.3, 251.9, -176.1, 18.2, -83.2]
+
+
+def test_lift_is_capped_at_workspace_top():
+    api = FakeAPI()
+    api.pose[2] = 380.0
+    xarm(api).lift()
+    assert api.pose[2] == 400
+
+
+def test_no_lift_at_workspace_top():
+    api = FakeAPI()
+    api.pose[2] = 400.0
+    arm = xarm(api)
+    api.calls.clear()
+    arm.lift()
+    assert motions(api) == []
+
+
+def test_failed_lift_is_error():
+    with pytest.raises(ArmError, match="set_position failed"):
+        xarm(FakeAPI(fail={"set_position"})).lift()
+
+
+def test_stop_only_stops_the_motion():
+    api = FakeAPI()
+    arm = xarm(api)
+    api.calls.clear()
+    arm.stop()
+    assert api.calls == [("set_state", 4)]
+
+
+def _arm_lines(caplog):
+    return [r.getMessage() for r in caplog.records if r.name == "rootbot.robot.arm"]
+
+
+def test_mock_home_lifts_first(caplog):
+    caplog.set_level(logging.INFO, logger="rootbot.robot.arm")
+    MockArm(lift_mm=50).home()
+    assert _arm_lines(caplog) == ["MockArm: lift 50 mm", "MockArm: home"]
+
+
+def test_mock_stop_does_not_move(caplog):
+    caplog.set_level(logging.INFO, logger="rootbot.robot.arm")
+    MockArm(lift_mm=50).stop()
+    assert _arm_lines(caplog) == ["MockArm: stop"]
+
+
 def test_freedrive_on_and_off():
     api = FakeAPI()
     arm = xarm(api)
@@ -124,7 +209,7 @@ def test_freedrive_on_and_off():
 
 def test_tcp_pose_and_ik():
     arm = xarm(FakeAPI())
-    assert arm.tcp_pose() == [431.2, 23.3, 701.9, -176.1, 18.2, -83.2]
+    assert arm.tcp_pose() == [431.2, 23.3, 201.9, -176.1, 18.2, -83.2]
     assert arm.inverse_kinematics([10.0] * 6) == [1.0] * 6 + [0.0]  # 7 кутів
 
 
@@ -147,6 +232,9 @@ def test_created_from_config(monkeypatch, no_real_arm):
     arm = create_arm(cfg)
     assert isinstance(arm, XArm) and arm.speed_deg_s == cfg["robot"]["joint_speed_deg_s"]
     assert arm.home_joints == START
+    assert arm.lift_mm == cfg["robot"]["lift_mm"]
+    assert arm.max_z_mm == cfg["robot"]["workspace_mm"]["z"][1]
+    assert arm.home_speed_deg_s == cfg["robot"]["home_speed_deg_s"]
 
 
 def test_not_connected_is_temporary(monkeypatch, no_real_arm):
@@ -190,23 +278,7 @@ def test_mock_from_config():
     assert isinstance(arm_module.create_arm(cfg), MockArm)
 
 
-def _arm_lines(caplog):
-    return [r.getMessage() for r in caplog.records if r.name == "rootbot.robot.arm"]
-
-
-def test_home_lifts_first(caplog):
-    caplog.set_level(logging.INFO, logger="rootbot.robot.arm")
-    MockArm(lift_mm=50).home()
-    assert _arm_lines(caplog) == ["MockArm: lift 50 mm", "MockArm: home"]
-
-
-def test_stop_does_not_move(caplog):
-    caplog.set_level(logging.INFO, logger="rootbot.robot.arm")
-    MockArm(lift_mm=50).stop()
-    assert _arm_lines(caplog) == ["MockArm: stop"]
-
-
-def test_lift_height_comes_from_config(caplog):
+def test_mock_lift_height_comes_from_config(caplog):
     cfg = load_config()
     cfg["robot"]["mock"], cfg["robot"]["lift_mm"] = True, 70
     caplog.set_level(logging.INFO, logger="rootbot.robot.arm")

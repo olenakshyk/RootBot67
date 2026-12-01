@@ -90,6 +90,7 @@ def main() -> None:
         for joints in scanner.route(scanner.poses[0].joints):
             arm.move_joints(joints, speed)
     except BaseException:
+        arm.stop()  # Ctrl+C під час руху: контролер інакше доїде вже надіслану команду
         print("\nstopped: the arm stays where it is (move it by hand or in xArm Studio)")
         raise
     finally:
