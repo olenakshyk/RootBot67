@@ -138,11 +138,18 @@ def test_target_goes_up_first_then_across_at_safe_height(client, session):
     moves = []
     original = session.arm.move_pose
     session.arm.move_pose = lambda pose, speed_mm_s=None: (moves.append(pose[:3]), original(pose))
-    r = post(client, "target", {"label": "corner 2", "x": 215, "y": -445})
-    assert r.json()["target"]["label"] == "corner 2" and moves == []  # задати ціль - не рух
-    post(client, "go_target")
+    r = post(
+        client, "targets", [{"label": "c1", "x": 0, "y": 0}, {"label": "c2", "x": 215, "y": -445}]
+    )
+    assert r.json()["targets"][1]["label"] == "c2" and moves == []  # задати цілі - не рух
+    post(client, "go_target", {"value": 1})
     assert moves == [[215, 125, 330], [215, -445, 330]]
 
 
 def test_go_without_target(client):
-    assert post(client, "go_target").status_code == 409
+    assert post(client, "go_target", {"value": 0}).status_code == 409
+
+
+def test_50_mm_step(client):
+    post(client, "step", {"key": "4"})
+    assert post(client, "move", {"key": "w"}).json()["pose"][0] == 350

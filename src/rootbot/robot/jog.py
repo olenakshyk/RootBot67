@@ -22,7 +22,12 @@ from rootbot.robot.workspace import Workspace
 
 log = logging.getLogger(__name__)
 
-STEPS = {"1": (1.0, 1.0), "2": (5.0, 5.0), "3": (20.0, 15.0)}  # клавіша -> (мм, градуси)
+STEPS = {
+    "1": (1.0, 1.0),
+    "2": (5.0, 5.0),
+    "3": (20.0, 15.0),
+    "4": (50.0, 30.0),
+}  # клавіша -> (мм, °)
 MOVES = {  # клавіша -> (індекс у позі x, y, z, roll, pitch, yaw; знак)
     "w": (0, +1),
     "s": (0, -1),
@@ -35,7 +40,7 @@ MOVES = {  # клавіша -> (індекс у позі x, y, z, roll, pitch, y
 }
 HELP = """\
   w / s   +X / -X        a / d   +Y / -Y        r / f   up / down (Z)
-  q / e   rotate yaw -/+ (around Z)             1 / 2 / 3   step 1 / 5 / 20 mm (1 / 5 / 15 deg)
+  q / e   rotate yaw -/+ (around Z)             1 / 2 / 3 / 4   step 1 / 5 / 20 / 50 mm
   o / c   gripper open / close                  g   gripper to a value 0.0..1.0
   v       tool straight down (roll 180, pitch 0), asks first
   p       save this point (asks a name)         space   print pose
