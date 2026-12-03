@@ -115,3 +115,18 @@ def test_state_shows_floor(client, session):
     assert client.get("/api/state?k=123456").json()["floor"] is None
     session.arm.floor_z_mm = 30
     assert client.get("/api/state?k=123456").json()["floor"] == 30
+
+
+def test_freedrive_blocks_steps_until_locked(client):
+    assert post(client, "freedrive", {"value": 1}).json()["freedrive"] is True
+    r = post(client, "move", {"key": "w"})
+    assert r.status_code == 409 and "Lock" in r.json()["detail"]
+    assert post(client, "freedrive", {"value": 0}).json()["freedrive"] is False
+    assert post(client, "move", {"key": "w"}).status_code == 200
+
+
+def test_saving_a_point_while_free_is_refused_but_lock_then_save_works(client):
+    post(client, "freedrive", {"value": 1})
+    assert post(client, "save", {"name": "a"}).status_code == 409
+    post(client, "freedrive", {"value": 0})
+    assert post(client, "save", {"name": "a"}).status_code == 200

@@ -131,6 +131,9 @@ class MockArm:
     def resume(self) -> None:
         log.info("MockArm: resume")
 
+    def freedrive(self, on: bool) -> None:
+        log.info(f"MockArm: freedrive {'on' if on else 'off'}")
+
     def joints(self) -> list[float]:
         return list(self._joints)
 
