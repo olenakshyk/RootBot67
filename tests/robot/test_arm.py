@@ -464,3 +464,11 @@ def test_error_has_its_name_from_the_sdk_list(monkeypatch):
     assert arm_module.describe_error(21) == "21 (Kinematic Error: Please re-plan the path.)"
     assert arm_module.describe_error(999) == "999"
     assert arm_module.describe_error(0) == "0"
+
+
+def test_clear_error_at_start_only_when_asked():
+    with pytest.raises(ArmError, match="controller error 21"):
+        xarm(FakeAPI(error_code=21))
+    api = FakeAPI(error_code=21)
+    xarm(api, clear_error=True)
+    assert api.error_code == 0 and ("clean_error",) in api.calls

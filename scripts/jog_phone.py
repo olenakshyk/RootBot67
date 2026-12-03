@@ -37,7 +37,7 @@ def main() -> None:
 
     cfg = load_config(a.config)
     r = cfg["robot"]
-    arm = MockArm() if a.mock else create_arm(cfg)
+    arm = MockArm() if a.mock else create_arm(cfg, clear_error=True)  # людина дивиться
     gripper = MockGripper() if a.mock else create_gripper(cfg)
     session = JogSession(
         arm,
