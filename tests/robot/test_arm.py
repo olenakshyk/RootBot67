@@ -472,3 +472,28 @@ def test_clear_error_at_start_only_when_asked():
     api = FakeAPI(error_code=21)
     xarm(api, clear_error=True)
     assert api.error_code == 0 and ("clean_error",) in api.calls
+
+
+def test_clear_waits_for_the_report_to_show_no_error(monkeypatch):
+    class LaggingAPI(FakeAPI):
+        """Як справжній SDK: error_code у звітах стає 0 не одразу після clean_error."""
+
+        def clean_error(self):
+            self.calls.append(("clean_error",))
+            self.lag = 3
+            return 0
+
+        @property
+        def error_code(self):
+            if getattr(self, "lag", None) is None:
+                return self._err
+            self.lag -= 1
+            return self._err if self.lag > 0 else 0
+
+        @error_code.setter
+        def error_code(self, value):
+            self._err = value
+
+    api = LaggingAPI(error_code=21)
+    xarm(api, clear_error=True)  # без очікування тут була б ArmError
+    assert api.error_code == 0
