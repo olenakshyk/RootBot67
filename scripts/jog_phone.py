@@ -17,7 +17,7 @@ import uvicorn
 
 from rootbot.config import ROOT, load_config
 from rootbot.robot.arm import MockArm, create_arm
-from rootbot.robot.gripper import MockGripper, create_gripper
+from rootbot.robot.gripper import MockGripper, create_gripper, guard_low_closing
 from rootbot.robot.jog import JogSession
 from rootbot.robot.jog_web import create_app
 from rootbot.robot.workspace import create_workspace
@@ -39,7 +39,7 @@ def main() -> None:
     cfg = load_config(a.config)
     r = cfg["robot"]
     arm = MockArm() if a.mock else create_arm(cfg, clear_error=True)  # людина дивиться
-    gripper = MockGripper() if a.mock else create_gripper(cfg)
+    gripper = guard_low_closing(MockGripper() if a.mock else create_gripper(cfg), arm, cfg)
     session = JogSession(
         arm,
         gripper,

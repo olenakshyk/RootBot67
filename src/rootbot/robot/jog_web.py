@@ -118,6 +118,11 @@ class JogController:
             "pose": [round(v, 1) for v in pose],
             "outside": not self.session.workspace.contains(pose[:3]),
             "floor": getattr(self.session.arm, "floor_z_mm", None),
+            "guard": (
+                [self.session.gripper.below_z_mm, self.session.gripper.min_position]
+                if hasattr(self.session.gripper, "below_z_mm")
+                else None
+            ),
             "step_mm": self.session.step_mm,
             "step_deg": self.session.step_deg,
             "gripper": self.gripper,
@@ -131,7 +136,8 @@ class JogController:
 
     def gripper_to(self, value: float) -> str:
         self.gripper = self.session.gripper.set_position(value)
-        return f"gripper {self.gripper:.3f}"
+        note = " (limited: arm is low)" if getattr(self.session.gripper, "limited", False) else ""
+        return f"gripper {self.gripper:.3f}{note}"
 
 
 def create_app(session: JogSession, token: str | None = None) -> tuple[FastAPI, str]:

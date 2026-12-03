@@ -167,6 +167,54 @@ class UFactoryGripper:
         return position
 
 
+class LowGuardGripper:
+    """Гріппер, що не закривається далі за min_position, поки фланець нижче below_z_mm.
+
+    Пальці закриваються по дузі: закриті кінчики найнижче. Підлогу (robot.floor_z_mm) можна
+    опустити нижче висоти, де повністю закриті кінчики торкнулися б дошки, лише з цим обмеженням
+    (03.12: повне закриття біля дошки ледь її не подряпало).
+    """
+
+    def __init__(self, gripper: Gripper, arm, below_z_mm: float, min_position: float) -> None:
+        self.gripper, self.arm = gripper, arm
+        self.below_z_mm, self.min_position = below_z_mm, min_position
+        self.limited = False  # останнє set_position обмежене
+
+    def connect(self) -> None:
+        self.gripper.connect()
+
+    def disconnect(self) -> None:
+        self.gripper.disconnect()
+
+    def __enter__(self) -> LowGuardGripper:
+        self.connect()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.disconnect()
+
+    def get_position(self) -> float:
+        return self.gripper.get_position()
+
+    def set_position(self, position: float) -> float:
+        self.limited = position < self.min_position and self.arm.tcp_pose()[2] < self.below_z_mm
+        if self.limited:
+            log.warning(
+                f"gripper: {position:.2f} limited to {self.min_position:.2f} "
+                f"(arm below {self.below_z_mm:.0f} mm)"
+            )
+            position = self.min_position
+        return self.gripper.set_position(position)
+
+
+def guard_low_closing(gripper: Gripper, arm, cfg: dict) -> Gripper:
+    """robot.gripper_low_guard {below_z_mm, min_position} -> LowGuardGripper; немає - як є."""
+    g = cfg["robot"].get("gripper_low_guard")
+    if not g:
+        return gripper
+    return LowGuardGripper(gripper, arm, g["below_z_mm"], g["min_position"])
+
+
 def create_gripper(cfg: dict) -> Gripper:
     """Обирає гріппер за config.
 
