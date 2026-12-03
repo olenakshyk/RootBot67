@@ -53,6 +53,18 @@ class ArmError(RuntimeError):
     """Рука не виконала команду: ненульовий код SDK або помилка контролера."""
 
 
+def describe_error(code: int) -> str:
+    """Код помилки контролера з назвою зі списку SDK: "21 (Kinematic Error: Please re-plan...)"."""
+    if not code:
+        return str(code)
+    try:
+        from xarm.core.config.x_code import ControllerErrorCodeMap
+    except ImportError:
+        return str(code)
+    text = ControllerErrorCodeMap.get(code, {}).get("en")
+    return f"{code} ({text['title']}: {text['desc']})" if text else str(code)
+
+
 class BelowFloorError(ArmError):
     """Рух вів би кінець руки нижче robot.floor_z_mm: відхилено до руху."""
 
@@ -268,8 +280,13 @@ class XArm:
         self._call("set_state", STATE_STOP)
 
     def resume(self) -> None:
-        """Після stop(): знову готова до рухів (режим позиції, стан READY). Сама нікуди не їде."""
-        log.info("XArm: resume")
+        """Після stop() чи помилки контролера: стерти помилку й попередження, увімкнути мотори,
+        режим позиції, стан READY. Сама нікуди не їде. Помилка контролера (напр. 21, поза
+        досяжністю) інакше лишається й відхиляє кожну наступну команду."""
+        log.info(f"XArm: resume (controller error {self.api.error_code})")
+        self._call("clean_error")
+        self._call("clean_warn")
+        self._call("motion_enable", enable=True)
         self._set_mode(MODE_POSITION)
 
     def freedrive(self, on: bool) -> None:
@@ -295,7 +312,8 @@ class XArm:
             api = self.api
             if api.error_code:
                 raise ArmError(
-                    f"xArm {name}: controller error {api.error_code}, warning {api.warn_code}"
+                    f"xArm {name}: controller error {describe_error(api.error_code)}, "
+                    f"warning {api.warn_code}"
                 )
             state = api.state
             stopped_polls = stopped_polls + 1 if state == STATE_STOPPED else 0
@@ -319,9 +337,10 @@ class XArm:
         result = getattr(self.api, name)(*args, **kwargs)
         code, data = result if isinstance(result, tuple) else (result, None)
         if code != 0:
+            error = describe_error(self.api.error_code)
             raise ArmError(
                 f"xArm {name} failed: code {code}, "
-                f"controller error {self.api.error_code}, warning {self.api.warn_code}"
+                f"controller error {error}, warning {self.api.warn_code}"
             )
         return data
 

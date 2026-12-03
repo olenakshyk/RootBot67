@@ -107,6 +107,8 @@ def test_arm_error_is_reported(client, session):
     session.arm.move_pose = broken
     r = post(client, "move", {"key": "w"})
     assert r.status_code == 500 and "controller error 31" in r.json()["detail"]
+    assert "Resume" in r.json()["detail"]
+    assert post(client, "move", {"key": "w"}).status_code == 409  # далі лише після Resume
 
 
 def test_state_shows_floor(client, session):

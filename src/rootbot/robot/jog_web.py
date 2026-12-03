@@ -58,7 +58,9 @@ class JogController:
         except HTTPException:
             raise
         except Exception as exc:  # ArmError, TemporaryError гріппера, ...
-            self.message = f"error: {exc}"
+            # помилка контролера лишається, доки її не стерти: далі лише Resume
+            self.stopped = True
+            self.message = f"error: {exc}. Tap Resume to clear it"
             log.error(self.message)
             raise HTTPException(500, self.message) from exc
         finally:
