@@ -161,3 +161,19 @@ def test_floor_refusal_is_not_a_stop(client, session):
     assert r.status_code == 200 and "below the floor" in r.json()["message"]
     assert r.json()["stopped"] is False
     assert post(client, "move", {"key": "w"}).status_code == 200  # далі працює без Resume
+
+
+def test_low_guard_limits_closing_near_the_board(tmp_path):
+    from rootbot.robot.gripper import LowGuardGripper
+
+    arm = MockArm()
+    g = LowGuardGripper(MockGripper(), arm, below_z_mm=291, min_position=0.2)
+    s = JogSession(arm, g, WS, speed_mm_s=50, points_file=tmp_path / "p.yaml")
+    app, _ = create_app(s, token="123456")
+    c = TestClient(app)
+    arm.move_pose([300, 0, 285, 180, 0, 0])
+    r = post(c, "gripper", {"value": 0.0})
+    assert r.json()["gripper"] == 0.2 and "limited" in r.json()["message"]
+    assert r.json()["guard"] == [291, 0.2]
+    arm.move_pose([300, 0, 300, 180, 0, 0])
+    assert post(c, "gripper", {"value": 0.0}).json()["gripper"] == 0.0

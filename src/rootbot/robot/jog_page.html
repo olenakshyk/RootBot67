@@ -139,8 +139,9 @@ function show(s) {
   $("px").textContent = x.toFixed(1); $("py").textContent = y.toFixed(1);
   $("pz").textContent = z.toFixed(1); $("pyaw").textContent = yaw.toFixed(1);
   $("outside").style.display = s.outside ? "block" : "none";
-  $("floor").textContent = s.floor == null ? "Floor: not set yet (set after calibration)"
-                                           : `Floor: Z ≥ ${s.floor.toFixed(1)} mm, never lower`;
+  $("floor").textContent = (s.floor == null ? "Floor: not set yet (set after calibration)"
+                                            : `Floor: Z ≥ ${s.floor.toFixed(1)} mm, never lower`)
+    + (s.guard ? `. Below Z ${s.guard[0]} the gripper closes only to ${s.guard[1]}` : "");
   $("resume").style.display = s.stopped ? "block" : "none";
   document.body.classList.toggle("busy", s.busy);
   document.body.classList.toggle("free", s.freedrive);
