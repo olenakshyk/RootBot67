@@ -32,6 +32,7 @@ def main() -> None:
     ap.add_argument("--config", type=Path, help="config file instead of config/default.yaml")
     ap.add_argument("--mock", action="store_true", help="no hardware: MockArm and MockGripper")
     ap.add_argument("--port", type=int, default=PORT)
+    ap.add_argument("--code", help="6-digit access code to reuse (the link stays the same)")
     a = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 
@@ -46,7 +47,7 @@ def main() -> None:
         speed_mm_s=r["debug_speed_mm_s"],
         points_file=ROOT / r["jog_points_file"],
     )
-    app, token = create_app(session)
+    app, token = create_app(session, token=a.code)
     try:
         with gripper:
             print(
