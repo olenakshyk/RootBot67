@@ -93,7 +93,10 @@
     <div class="row" style="margin-top:8px">
       <button data-move="q">⟲ yaw −</button><button data-move="e">yaw + ⟳</button>
     </div>
-    <p class="hint">One tap = one step. Taps while the arm moves are ignored.</p>
+    <div class="row" style="margin-top:8px">
+      <button id="safe" class="z">⇧ Safe height</button><span></span>
+    </div>
+    <p class="hint">One tap = one step. Taps while the arm moves are ignored. Safe height: straight up to 5 cm above the floor.</p>
   </section>
 
   <section class="card">
@@ -172,6 +175,7 @@ async function call(path, body, method = "POST") {
 }
 
 $("stop").onclick = () => call("stop");
+$("safe").onclick = () => call("safe_height");
 $("resume").onclick = () => call("resume");
 document.querySelectorAll("[data-move]").forEach(b => b.onclick = () => call("move", {key: b.dataset.move}));
 document.querySelectorAll("[data-step]").forEach(b => b.onclick = () => call("step", {key: b.dataset.step}));

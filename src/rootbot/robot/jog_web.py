@@ -181,6 +181,13 @@ def create_app(session: JogSession, token: str | None = None) -> tuple[FastAPI, 
             raise HTTPException(400, "gripper value must be 0.0..1.0")
         return ctl.run(ctl.gripper_to, body.value)
 
+    @app.post("/api/safe_height")
+    def safe_height(k: str = Query("")) -> dict:
+        """Прямо вгору до безпечної висоти (підлога + SAFE_CLEARANCE_MM); x, y ті самі."""
+        check(k)
+        x, y = session.arm.tcp_pose()[:2]
+        return ctl.run(session.go_above, x, y, SAFE_CLEARANCE_MM)
+
     @app.post("/api/tool_down")
     def tool_down(k: str = Query("")) -> dict:
         check(k)
