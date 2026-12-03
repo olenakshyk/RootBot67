@@ -70,6 +70,15 @@ class FakeAPI:
     def get_forward_kinematics(self, angles, input_is_radian, return_is_radian):
         return 0, [400.0, 0.0, angles[0], 180.0, 0.0, 0.0]  # тест: z кінця = перший кут
 
+    def clean_error(self):
+        self.calls.append(("clean_error",))
+        self.error_code = 0
+        return 0
+
+    def clean_warn(self):
+        self.calls.append(("clean_warn",))
+        return 0
+
     def disconnect(self):
         self.disconnected = True
 
@@ -434,3 +443,24 @@ def test_mock_lift_height_comes_from_config(caplog):
     caplog.set_level(logging.INFO, logger="rootbot.robot.arm")
     create_arm(cfg).lift()
     assert _arm_lines(caplog) == ["MockArm: lift 70 mm"]
+
+
+def test_resume_clears_the_controller_error():
+    api = FakeAPI()
+    arm = xarm(api)
+    api.error_code = 21
+    api.calls.clear()
+    arm.resume()
+    assert api.error_code == 0
+    assert api.calls[:3] == [("clean_error",), ("clean_warn",), ("motion_enable", True)]
+    assert api.calls[-2:] == [("set_mode", 0), ("set_state", 0)]
+
+
+def test_error_has_its_name_from_the_sdk_list(monkeypatch):
+    table = {21: {"en": {"title": "Kinematic Error", "desc": "Please re-plan the path."}}}
+    fake = type(sys)("x_code")
+    fake.ControllerErrorCodeMap = table
+    monkeypatch.setitem(sys.modules, "xarm.core.config.x_code", fake)
+    assert arm_module.describe_error(21) == "21 (Kinematic Error: Please re-plan the path.)"
+    assert arm_module.describe_error(999) == "999"
+    assert arm_module.describe_error(0) == "0"
