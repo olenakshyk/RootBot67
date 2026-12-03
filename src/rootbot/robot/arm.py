@@ -97,6 +97,9 @@ class MockArm:
     def stop(self) -> None:
         log.info("MockArm: stop")
 
+    def resume(self) -> None:
+        log.info("MockArm: resume")
+
     def joints(self) -> list[float]:
         return list(self._joints)
 
@@ -233,6 +236,11 @@ class XArm:
         напр. після Ctrl+C під час move_joints."""
         log.warning("XArm: stop")
         self._call("set_state", STATE_STOP)
+
+    def resume(self) -> None:
+        """Після stop(): знову готова до рухів (режим позиції, стан READY). Сама нікуди не їде."""
+        log.info("XArm: resume")
+        self._set_mode(MODE_POSITION)
 
     def freedrive(self, on: bool) -> None:
         """Freedrive: руку можна вести руками (навчання поз). Вимкнути перед рухами з коду."""

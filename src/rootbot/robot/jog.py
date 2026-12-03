@@ -105,10 +105,16 @@ class JogSession:
     def gripper_to(self, value: float) -> str:
         return f"gripper {self.gripper.set_position(value):.3f}"
 
+    def load_points(self) -> dict:
+        if not self.points_file.exists():
+            return {}
+        return yaml.safe_load(self.points_file.read_text(encoding="utf-8")) or {}
+
+    def point_names(self) -> list[str]:
+        return list(self.load_points())
+
     def save_point(self, name: str) -> str:
-        points = {}
-        if self.points_file.exists():
-            points = yaml.safe_load(self.points_file.read_text(encoding="utf-8")) or {}
+        points = self.load_points()
         points[name] = {
             "tcp_pose": [round(v, 2) for v in self.arm.tcp_pose()],
             "joints": [round(v, 2) for v in self.arm.joints()],

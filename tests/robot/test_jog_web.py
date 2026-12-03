@@ -1,0 +1,109 @@
+"""Пульт для телефона: код доступу, кроки, busy, STOP / Resume, гріппер, точки (MockArm)."""
+
+import threading
+
+import pytest
+from fastapi.testclient import TestClient
+
+from rootbot.robot.arm import MockArm
+from rootbot.robot.gripper import MockGripper
+from rootbot.robot.jog import JogSession
+from rootbot.robot.jog_web import JogController, create_app
+from rootbot.robot.workspace import Workspace
+
+WS = Workspace(x=(100, 700), y=(-450, 450), z=(-20, 400))
+
+
+@pytest.fixture
+def session(tmp_path):
+    return JogSession(MockArm(), MockGripper(), WS, speed_mm_s=50, points_file=tmp_path / "p.yaml")
+
+
+@pytest.fixture
+def client(session):
+    app, _ = create_app(session, token="123456")
+    return TestClient(app)
+
+
+def post(client, path, body=None, k="123456"):
+    return client.post(f"/api/{path}?k={k}", json=body)
+
+
+def test_page_is_served_without_code(client):
+    r = client.get("/")
+    assert r.status_code == 200 and "STOP" in r.text
+
+
+def test_wrong_or_missing_code_is_refused(client, session):
+    assert post(client, "move", {"key": "w"}, k="000000").status_code == 403
+    assert client.get("/api/state").status_code == 403
+    assert session.arm.tcp_pose()[0] == 300
+
+
+def test_random_code_has_six_digits(session):
+    _, token = create_app(session)
+    assert len(token) == 6 and token.isdigit()
+
+
+def test_move_step_and_state(client):
+    post(client, "step", {"key": "3"})
+    r = post(client, "move", {"key": "f"})
+    assert r.status_code == 200
+    assert r.json()["pose"][:3] == [300, 0, 280]
+    assert r.json()["step_mm"] == 20
+
+
+def test_unknown_move_and_out_of_zone(client, session):
+    assert post(client, "move", {"key": "z"}).status_code == 400
+    session.arm.move_pose([300, 0, 398, 180, 0, 0])
+    r = post(client, "move", {"key": "r"})
+    assert "refused" in r.json()["message"]
+    assert session.arm.tcp_pose()[2] == 398
+
+
+def test_stop_blocks_moves_until_resume(client, session):
+    assert post(client, "stop").json()["stopped"] is True
+    r = post(client, "move", {"key": "w"})
+    assert r.status_code == 409 and "Resume" in r.json()["detail"]
+    post(client, "resume")
+    assert post(client, "move", {"key": "w"}).json()["pose"][0] == 305
+
+
+def test_second_command_while_moving_is_busy(session):
+    ctl = JogController(session)
+    entered, release = threading.Event(), threading.Event()
+
+    def slow():
+        entered.set()
+        release.wait(2)
+        return "done"
+
+    t = threading.Thread(target=ctl.run, args=(slow,))
+    t.start()
+    entered.wait(2)
+    with pytest.raises(Exception, match="busy"):
+        ctl.run(lambda: "second")
+    release.set()
+    t.join()
+    assert ctl.message == "done"
+
+
+def test_gripper_and_points(client):
+    assert post(client, "gripper", {"value": 0.4}).json()["gripper"] == 0.4
+    assert post(client, "gripper", {"value": 1.5}).status_code == 400
+    assert post(client, "save", {"name": "corner_1"}).json()["points"] == ["corner_1"]
+    assert post(client, "save", {"name": "  "}).status_code == 400
+
+
+def test_tool_down(client, session):
+    session.arm.move_pose([400, 10, 200, -89, 69, 143])
+    assert post(client, "tool_down").json()["pose"] == [400, 10, 200, 180, 0, 143]
+
+
+def test_arm_error_is_reported(client, session):
+    def broken(pose, speed_mm_s=None):
+        raise RuntimeError("controller error 31")
+
+    session.arm.move_pose = broken
+    r = post(client, "move", {"key": "w"})
+    assert r.status_code == 500 and "controller error 31" in r.json()["detail"]
