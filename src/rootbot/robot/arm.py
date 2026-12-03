@@ -47,6 +47,7 @@ STOPPED_POLLS = 20
 POLL_S = 0.05  # як часто дивимося на стан; Ctrl+C спрацьовує не пізніше
 START_GRACE_S = 0.5  # рух, який так і не показав «рухаюсь», вважаємо завершеним після цього часу
 MOVE_TIMEOUT_S = 120.0  # довше рух не чекаємо: ArmError
+CLEAR_WAIT_S = 2.0  # після clean_error чекаємо, поки код помилки в звітах стане 0
 
 
 class ArmError(RuntimeError):
@@ -183,8 +184,7 @@ class XArm:
         self.home_joints = home_joints
         if api.error_code and clear_error:
             log.warning(f"XArm: clearing controller error {describe_error(api.error_code)}")
-            self._call("clean_error")
-            self._call("clean_warn")
+            self._clear_error()
         if api.error_code:
             raise ArmError(
                 f"xArm controller error {describe_error(api.error_code)}: "
@@ -290,8 +290,7 @@ class XArm:
         режим позиції, стан READY. Сама нікуди не їде. Помилка контролера (напр. 21, поза
         досяжністю) інакше лишається й відхиляє кожну наступну команду."""
         log.info(f"XArm: resume (controller error {self.api.error_code})")
-        self._call("clean_error")
-        self._call("clean_warn")
+        self._clear_error()
         self._call("motion_enable", enable=True)
         self._set_mode(MODE_POSITION)
 
@@ -333,6 +332,15 @@ class XArm:
                     return
             if elapsed >= MOVE_TIMEOUT_S:
                 raise ArmError(f"xArm {name}: not finished after {MOVE_TIMEOUT_S:.0f} s")
+
+    def _clear_error(self) -> None:
+        """clean_error + clean_warn; error_code приходить з потоку звітів із запізненням,
+        тож чекаємо, поки він справді стане 0 (до CLEAR_WAIT_S)."""
+        self._call("clean_error")
+        self._call("clean_warn")
+        deadline = time.monotonic() + CLEAR_WAIT_S
+        while self.api.error_code and time.monotonic() < deadline:
+            time.sleep(POLL_S)
 
     def _set_mode(self, mode: int) -> None:
         self._call("set_mode", mode)
