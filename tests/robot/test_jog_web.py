@@ -107,3 +107,9 @@ def test_arm_error_is_reported(client, session):
     session.arm.move_pose = broken
     r = post(client, "move", {"key": "w"})
     assert r.status_code == 500 and "controller error 31" in r.json()["detail"]
+
+
+def test_state_shows_floor(client, session):
+    assert client.get("/api/state?k=123456").json()["floor"] is None
+    session.arm.floor_z_mm = 30
+    assert client.get("/api/state?k=123456").json()["floor"] == 30

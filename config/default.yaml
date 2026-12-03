@@ -28,6 +28,9 @@ robot:
     approach: 20
     grasp: 8                 # TBD: depends on piece height and gripper
     release: 2
+  # Floor: the tool (TCP z) never goes below this, in any motion; the board must never be scratched.
+  # Set in config/local.yaml after calibration: TCP z with the fingertips on the board + margin.
+  floor_z_mm: null
   # Software workspace limits in robot base frame (second layer after xArm Studio safety boundary)
   workspace_mm:
     x: [100, 700]

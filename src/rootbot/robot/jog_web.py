@@ -82,6 +82,7 @@ class JogController:
         return {
             "pose": [round(v, 1) for v in pose],
             "outside": not self.session.workspace.contains(pose[:3]),
+            "floor": getattr(self.session.arm, "floor_z_mm", None),
             "step_mm": self.session.step_mm,
             "step_deg": self.session.step_deg,
             "gripper": self.gripper,

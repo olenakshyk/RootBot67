@@ -12,6 +12,10 @@ create_arm(cfg) обирає за config: robot.mock.
 - lift(): збій кроку, чекаємо людину - лише вгору від поточної пози;
 - home(): кінець ходу чи гри - спершу lift(), потім у home повільно.
 
+Підлога (robot.floor_z_mm, після калібрування дошки): жоден рух не веде кінець руки нижче.
+move_pose перевіряє цільову позу, move_joints - позу в кінці руху (пряма кінематика контролера),
+ДО руху. Дошку дряпати не можна ні за яких умов (рішення 03.12).
+
 Рух чекаємо у власному циклі (_wait_motion), а не через wait=True у SDK: SDK чекає відповідь
 у `except:` без типу й ковтає Ctrl+C, тож рука доїжджала рух. Наш цикл спить по POLL_S,
 Ctrl+C виходить із move_joints / lift одразу, а викликач робить stop().
@@ -49,6 +53,19 @@ class ArmError(RuntimeError):
     """Рука не виконала команду: ненульовий код SDK або помилка контролера."""
 
 
+class BelowFloorError(ArmError):
+    """Рух вів би кінець руки нижче robot.floor_z_mm: відхилено до руху."""
+
+
+def check_floor(pose: list[float], floor_z_mm: float | None, name: str) -> None:
+    """BelowFloorError, якщо z пози нижче підлоги (None - підлоги ще немає)."""
+    if floor_z_mm is not None and pose[2] < floor_z_mm:
+        raise BelowFloorError(
+            f"{name}: z {pose[2]:.1f} mm is below the floor {floor_z_mm:.1f} mm "
+            "(robot.floor_z_mm): refused, the arm did not move"
+        )
+
+
 class Arm(Protocol):
     """Що вміє будь-яка рука (XArm, MockArm, фейк у тестах). Розширюється разом з Manipulator."""
 
@@ -82,10 +99,11 @@ class Arm(Protocol):
 class MockArm:
     """Рука без робота: нічого не рухає, лише пише в лог і пам'ятає кути."""
 
-    def __init__(self, lift_mm: float = 0) -> None:
+    def __init__(self, lift_mm: float = 0, floor_z_mm: float | None = None) -> None:
         self._joints = [0.0] * JOINTS
         self._pose = [300.0, 0.0, 300.0, 180.0, 0.0, 0.0]
         self.lift_mm = lift_mm
+        self.floor_z_mm = floor_z_mm
 
     def home(self) -> None:
         self.lift()
@@ -111,6 +129,7 @@ class MockArm:
         return list(self._pose)
 
     def move_pose(self, pose: list[float], speed_mm_s: float | None = None) -> None:
+        check_floor(pose, self.floor_z_mm, "move_pose")
         log.info(f"MockArm: move_pose {[round(p, 1) for p in pose]}")
         self._pose = list(pose)
 
@@ -136,9 +155,11 @@ class XArm:
         home_speed_deg_s: float,
         home_joints: list[float] | None = None,
         linear_speed_mm_s: float = 50,
+        floor_z_mm: float | None = None,
     ) -> None:
         self.api = api
         self.linear_speed_mm_s = linear_speed_mm_s
+        self.floor_z_mm = floor_z_mm
         self.speed_deg_s = speed_deg_s
         self.acc_deg_s2 = acc_deg_s2
         self.lift_mm = lift_mm
@@ -179,6 +200,14 @@ class XArm:
         """Рух у кути суглобів (градуси); повертається, коли рука стала."""
         if len(joints) != JOINTS:
             raise ValueError(f"expected {JOINTS} joint angles, got {len(joints)}")
+        if self.floor_z_mm is not None:
+            end = self._call(
+                "get_forward_kinematics",
+                list(joints),
+                input_is_radian=False,
+                return_is_radian=False,
+            )
+            check_floor([float(v) for v in end[:6]], self.floor_z_mm, "move_joints")
         speed = speed_deg_s or self.speed_deg_s
         log.info(f"XArm: move_joints {[round(j, 1) for j in joints]} at {speed} deg/s")
         self._call(
@@ -213,6 +242,7 @@ class XArm:
         """Лінійний рух кінця руки (set_position); швидкість за замовчуванням linear_speed_mm_s."""
         if len(pose) != 6:
             raise ValueError(f"expected x, y, z, roll, pitch, yaw, got {len(pose)} values")
+        check_floor(pose, self.floor_z_mm, "move_pose")
         speed = speed_mm_s or self.linear_speed_mm_s
         log.info(f"XArm: move_pose {[round(p, 1) for p in pose]} at {speed} mm/s")
         x, y, z, roll, pitch, yaw = pose
@@ -299,7 +329,7 @@ class XArm:
 def create_arm(cfg: dict) -> Arm:
     r = cfg["robot"]
     if r.get("mock", False):
-        return MockArm(lift_mm=r["lift_mm"])
+        return MockArm(lift_mm=r["lift_mm"], floor_z_mm=r.get("floor_z_mm"))
     try:
         ipaddress.ip_address(r["ip"])
     except ValueError as e:
@@ -329,6 +359,7 @@ def create_arm(cfg: dict) -> Arm:
             home_speed_deg_s=r["home_speed_deg_s"],
             home_joints=r.get("home_joints_deg"),
             linear_speed_mm_s=r["speed_mm_s"],
+            floor_z_mm=r.get("floor_z_mm"),
         )
     except ArmError as e:
         api.disconnect()
