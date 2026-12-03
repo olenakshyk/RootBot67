@@ -45,7 +45,9 @@
                      padding: 0 12px; font-size: 17px; }
   .hint { font-size: 13px; color: var(--muted); margin: 6px 0 0; }
   #points { margin: 8px 0 0; padding-left: 18px; font-size: 14px; color: var(--muted); }
-  #down.armed { background: var(--warn); color: #fff; border-color: var(--warn); }
+  #down.armed, #free.armed { background: var(--warn); color: #fff; border-color: var(--warn); }
+  body.free #free { background: var(--warn); color: #fff; }
+  body.free #lock { background: var(--accent); color: #fff; border-color: var(--accent); }
   body.busy .pad button, body.busy .row button { opacity: 0.5; }
 </style>
 </head>
@@ -98,6 +100,15 @@
   </section>
 
   <section class="card">
+    <h2>Move by hand (freedrive)</h2>
+    <div class="row">
+      <button id="free">Free the arm</button><button id="lock">Lock</button>
+    </div>
+    <p class="hint">Hold the arm with both hands first: it goes soft. Tap twice to free it.
+      Guide it where you want, keep holding, then tap Lock.</p>
+  </section>
+
+  <section class="card">
     <h2>Tool straight down</h2>
     <div class="row"><button id="down">Point tool down</button><span></span></div>
     <p class="hint">The wrist turns in place. Tap twice to confirm; check nothing is next to it.</p>
@@ -125,6 +136,7 @@ function show(s) {
                                            : `Floor: Z ≥ ${s.floor.toFixed(1)} mm, never lower`;
   $("resume").style.display = s.stopped ? "block" : "none";
   document.body.classList.toggle("busy", s.busy);
+  document.body.classList.toggle("free", s.freedrive);
   const stepKey = {1: "1", 5: "2", 20: "3"}[s.step_mm];
   document.querySelectorAll("#steps button").forEach(b => b.classList.toggle("on", b.dataset.step === stepKey));
   $("gpos").textContent = s.gripper == null ? "" : `(${s.gripper.toFixed(2)})`;
@@ -159,6 +171,17 @@ $("down").onclick = () => {
   clearTimeout(armed); armed = null; $("down").classList.remove("armed"); $("down").textContent = "Point tool down";
   call("tool_down");
 };
+let freeArmed = null;
+$("free").onclick = () => {
+  if (!freeArmed) {
+    $("free").classList.add("armed"); $("free").textContent = "Holding it? Tap again";
+    freeArmed = setTimeout(() => { freeArmed = null; $("free").classList.remove("armed"); $("free").textContent = "Free the arm"; }, 3000);
+    return;
+  }
+  clearTimeout(freeArmed); freeArmed = null; $("free").classList.remove("armed"); $("free").textContent = "Free the arm";
+  call("freedrive", {value: 1});
+};
+$("lock").onclick = () => call("freedrive", {value: 0});
 $("psave").onclick = () => { const n = $("pname").value.trim(); if (n) call("save", {name: n}).then(d => { if (d) $("pname").value = ""; }); };
 setInterval(() => call("state", null, "GET"), 1000);
 call("state", null, "GET");

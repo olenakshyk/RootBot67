@@ -46,11 +46,14 @@ class JogController:
         self._busy = threading.Lock()
         self.message = "ready"
         self.stopped = False
+        self.freedrive = False
         self.gripper: float | None = None
 
     def run(self, action, *args):
         if self.stopped:
             raise HTTPException(409, "stopped: press Resume first")
+        if self.freedrive:
+            raise HTTPException(409, "the arm is free (moved by hand): tap Lock first")
         if not self._busy.acquire(blocking=False):
             raise HTTPException(409, "busy: the previous step is still moving")
         try:
@@ -73,6 +76,23 @@ class JogController:
         self.message = "STOPPED"
         return self.state()
 
+    def set_freedrive(self, on: bool) -> dict:
+        """Рука вільна (ведуть руками) або знову тримає позу. Не під час кроку."""
+        if on and self.stopped:
+            raise HTTPException(409, "stopped: press Resume first")
+        if not self._busy.acquire(blocking=False):
+            raise HTTPException(409, "busy: the previous step is still moving")
+        try:
+            self.session.arm.freedrive(on)
+            self.freedrive = on
+            self.message = "arm is FREE: move it by hand, then Lock" if on else "arm locked"
+        except Exception as exc:
+            self.message = f"error: {exc}"
+            raise HTTPException(500, self.message) from exc
+        finally:
+            self._busy.release()
+        return self.state()
+
     def resume(self) -> dict:
         self.session.arm.resume()
         self.stopped = False
@@ -90,6 +110,7 @@ class JogController:
             "gripper": self.gripper,
             "busy": self._busy.locked(),
             "stopped": self.stopped,
+            "freedrive": self.freedrive,
             "message": self.message,
             "points": self.session.point_names(),
         }
@@ -157,6 +178,11 @@ def create_app(session: JogSession, token: str | None = None) -> tuple[FastAPI, 
     def stop(k: str = Query("")) -> dict:
         check(k)
         return ctl.stop()
+
+    @app.post("/api/freedrive")
+    def freedrive(body: GripperValue, k: str = Query("")) -> dict:
+        check(k)
+        return ctl.set_freedrive(body.value > 0)
 
     @app.post("/api/resume")
     def resume(k: str = Query("")) -> dict:
