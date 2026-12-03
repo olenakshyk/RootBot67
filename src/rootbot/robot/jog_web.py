@@ -57,7 +57,7 @@ class JogController:
         self.stopped = False
         self.freedrive = False
         self.gripper: float | None = None
-        self.target: Target | None = None  # наступна ціль для «Go there»
+        self.targets: list[Target] = []  # цілі для «Go there» (з ноутбука)
 
     def run(self, action, *args):
         if self.stopped:
@@ -123,7 +123,7 @@ class JogController:
             "freedrive": self.freedrive,
             "message": self.message,
             "points": self.session.point_names(),
-            "target": self.target.model_dump() if self.target else None,
+            "targets": [t.model_dump() for t in self.targets],
         }
 
     def gripper_to(self, value: float) -> str:
@@ -185,20 +185,22 @@ def create_app(session: JogSession, token: str | None = None) -> tuple[FastAPI, 
             raise HTTPException(400, "empty point name")
         return ctl.run(session.save_point, name)
 
-    @app.post("/api/target")
-    def set_target(body: Target, k: str = Query("")) -> dict:
-        """Задати наступну ціль (з ноутбука); рука не рухається, доки на телефоні не натиснуть."""
+    @app.post("/api/targets")
+    def set_targets(body: list[Target], k: str = Query("")) -> dict:
+        """Задати цілі (з ноутбука); рука не рухається, доки на телефоні не натиснуть."""
         check(k)
-        ctl.target = body
-        ctl.message = f"next target: {body.label}"
+        ctl.targets = body
+        ctl.message = f"{len(body)} targets set"
         return ctl.state()
 
     @app.post("/api/go_target")
-    def go_target(k: str = Query("")) -> dict:
+    def go_target(body: GripperValue, k: str = Query("")) -> dict:
+        """Над ціллю номер body.value (0, 1, ...)."""
         check(k)
-        t = ctl.target
-        if t is None:
-            raise HTTPException(409, "no target set")
+        i = int(body.value)
+        if not 0 <= i < len(ctl.targets):
+            raise HTTPException(409, f"no target {i}")
+        t = ctl.targets[i]
         return ctl.run(session.go_above, t.x, t.y, SAFE_CLEARANCE_MM)
 
     @app.post("/api/stop")
