@@ -45,7 +45,7 @@
                      padding: 0 12px; font-size: 17px; }
   .hint { font-size: 13px; color: var(--muted); margin: 6px 0 0; }
   #points { margin: 8px 0 0; padding-left: 18px; font-size: 14px; color: var(--muted); }
-  #down.armed, #free.armed { background: var(--warn); color: #fff; border-color: var(--warn); }
+  #down.armed, #free.armed, #tgo.armed { background: var(--warn); color: #fff; border-color: var(--warn); }
   body.free #free { background: var(--warn); color: #fff; }
   body.free #lock { background: var(--accent); color: #fff; border-color: var(--accent); }
   body.busy .pad button, body.busy .row button { opacity: 0.5; }
@@ -68,6 +68,13 @@
     </div>
     <div id="floor" class="hint"></div>
     <div id="outside">Outside the workspace: only moves back toward it are allowed.</div>
+  </section>
+
+  <section class="card" id="tcard" style="display:none">
+    <h2>Next target</h2>
+    <div id="tlabel" style="font-weight:600"></div>
+    <div class="row" style="margin-top:8px"><button id="tgo">Go there</button><span></span></div>
+    <p class="hint">Rises to 5 cm above the floor, moves over, stops above the target. Tap twice.</p>
   </section>
 
   <section class="card">
@@ -137,6 +144,8 @@ function show(s) {
   $("resume").style.display = s.stopped ? "block" : "none";
   document.body.classList.toggle("busy", s.busy);
   document.body.classList.toggle("free", s.freedrive);
+  $("tcard").style.display = s.target ? "block" : "none";
+  if (s.target) $("tlabel").textContent = `${s.target.label}  (X ${s.target.x.toFixed(1)}, Y ${s.target.y.toFixed(1)})`;
   const stepKey = {1: "1", 5: "2", 20: "3"}[s.step_mm];
   document.querySelectorAll("#steps button").forEach(b => b.classList.toggle("on", b.dataset.step === stepKey));
   $("gpos").textContent = s.gripper == null ? "" : `(${s.gripper.toFixed(2)})`;
@@ -180,6 +189,16 @@ $("free").onclick = () => {
   }
   clearTimeout(freeArmed); freeArmed = null; $("free").classList.remove("armed"); $("free").textContent = "Free the arm";
   call("freedrive", {value: 1});
+};
+let goArmed = null;
+$("tgo").onclick = () => {
+  if (!goArmed) {
+    $("tgo").classList.add("armed"); $("tgo").textContent = "Tap again to go";
+    goArmed = setTimeout(() => { goArmed = null; $("tgo").classList.remove("armed"); $("tgo").textContent = "Go there"; }, 3000);
+    return;
+  }
+  clearTimeout(goArmed); goArmed = null; $("tgo").classList.remove("armed"); $("tgo").textContent = "Go there";
+  call("go_target");
 };
 $("lock").onclick = () => call("freedrive", {value: 0});
 $("psave").onclick = () => { const n = $("pname").value.trim(); if (n) call("save", {name: n}).then(d => { if (d) $("pname").value = ""; }); };

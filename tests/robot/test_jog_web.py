@@ -130,3 +130,19 @@ def test_saving_a_point_while_free_is_refused_but_lock_then_save_works(client):
     assert post(client, "save", {"name": "a"}).status_code == 409
     post(client, "freedrive", {"value": 0})
     assert post(client, "save", {"name": "a"}).status_code == 200
+
+
+def test_target_goes_up_first_then_across_at_safe_height(client, session):
+    session.arm.floor_z_mm = 280
+    session.arm.move_pose([215, 125, 289, 180, 0, 93])
+    moves = []
+    original = session.arm.move_pose
+    session.arm.move_pose = lambda pose, speed_mm_s=None: (moves.append(pose[:3]), original(pose))
+    r = post(client, "target", {"label": "corner 2", "x": 215, "y": -445})
+    assert r.json()["target"]["label"] == "corner 2" and moves == []  # задати ціль - не рух
+    post(client, "go_target")
+    assert moves == [[215, 125, 330], [215, -445, 330]]
+
+
+def test_go_without_target(client):
+    assert post(client, "go_target").status_code == 409
