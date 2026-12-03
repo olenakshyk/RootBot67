@@ -177,3 +177,9 @@ def test_low_guard_limits_closing_near_the_board(tmp_path):
     assert r.json()["guard"] == [291, 0.2]
     arm.move_pose([300, 0, 300, 180, 0, 0])
     assert post(c, "gripper", {"value": 0.0}).json()["gripper"] == 0.0
+
+
+def test_safe_height_goes_straight_up(client, session):
+    session.arm.floor_z_mm = 280
+    session.arm.move_pose([400, 10, 285, 180, 0, 90])
+    assert post(client, "safe_height").json()["pose"] == [400, 10, 330, 180, 0, 90]
