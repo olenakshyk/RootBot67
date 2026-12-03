@@ -23,6 +23,8 @@ class FakeAPI:
         self.pose = [431.2, 23.3, 201.9, -176.1, 18.2, -83.2]
         self.connected = True
         self.disconnected = False
+        self.state = 2  # як у справжнього SDK: значення з потоку звітів
+        self.cmd_num = 0
 
     def _code(self, name):
         return 1 if name in self.fail else 0
@@ -69,6 +71,13 @@ class FakeAPI:
         self.disconnected = True
 
 
+@pytest.fixture(autouse=True)
+def fast_wait(monkeypatch):
+    """_wait_motion без справжніх пауз."""
+    monkeypatch.setattr(arm_module, "POLL_S", 0)
+    monkeypatch.setattr(arm_module, "START_GRACE_S", 0)
+
+
 def xarm(api, **kw):
     lift = dict(lift_mm=50, lift_speed_mm_s=30, lift_acc_mm_s2=500, max_z_mm=400)
     return XArm(api, speed_deg_s=20, acc_deg_s2=200, home_speed_deg_s=10, **(lift | kw))
@@ -100,8 +109,89 @@ def test_move_joints_waits_with_default_or_given_speed():
     arm.move_joints(target)
     arm.move_joints(START, speed_deg_s=10)
     moves = [c for c in api.calls if c[0] == "set_servo_angle"]
-    assert moves == [("set_servo_angle", target, 20, True), ("set_servo_angle", START, 10, True)]
+    assert moves == [("set_servo_angle", target, 20, False), ("set_servo_angle", START, 10, False)]
     assert arm.joints() == START
+
+
+class MovingAPI(FakeAPI):
+    """state, cmd_num: значення, які SDK покаже на наступних опитуваннях (останнє лишається)."""
+
+    def __init__(self, states, cmd_nums=(0,), **kw):
+        super().__init__(**kw)
+        self._states, self._cmd_nums = list(states), list(cmd_nums)
+        self.polls = 0
+
+    @property
+    def state(self):
+        self.polls += 1
+        return self._states.pop(0) if len(self._states) > 1 else self._states[0]
+
+    @state.setter
+    def state(self, value):
+        pass
+
+    @property
+    def cmd_num(self):
+        return self._cmd_nums.pop(0) if len(self._cmd_nums) > 1 else self._cmd_nums[0]
+
+    @cmd_num.setter
+    def cmd_num(self, value):
+        pass
+
+
+def test_move_waits_while_the_arm_moves():
+    # опитування 1: ще не рушила, але команда в черзі; 2-4: рухається; 5: стала, черга порожня
+    api = MovingAPI([2, 1, 1, 1, 2], cmd_nums=[1, 0])
+    xarm(api).move_joints([0.0] * 7)
+    assert api.polls == 5
+
+
+def test_ctrl_c_during_move_reaches_the_caller(monkeypatch):
+    """SDK з wait=True ковтав Ctrl+C; наш цикл його пропускає, щоб викликач зробив stop()."""
+    api = MovingAPI([1])
+    arm = xarm(api)
+
+    def ctrl_c(_):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(arm_module.time, "sleep", ctrl_c)
+    with pytest.raises(KeyboardInterrupt):
+        arm.move_joints([0.0] * 7)
+
+
+@pytest.mark.parametrize(
+    "api, match, timeout",
+    [
+        (MovingAPI([1, 4]), "move_joints: the arm stopped \\(state 4\\)", 120),
+        (MovingAPI([1] + [5] * 20), "stopped \\(state 5\\)", 120),
+        (MovingAPI([1]), "not finished", 0),
+    ],
+)
+def test_move_ends_with_error_when_the_arm_stops_or_hangs(monkeypatch, api, match, timeout):
+    arm = xarm(api)
+    monkeypatch.setattr(arm_module, "MOVE_TIMEOUT_S", timeout)
+    with pytest.raises(ArmError, match=match):
+        arm.move_joints([0.0] * 7)
+
+
+def test_controller_error_during_move():
+    api = MovingAPI([1])
+    arm = xarm(api)
+    api.error_code = 31
+    with pytest.raises(ArmError, match="controller error 31"):
+        arm.move_joints([0.0] * 7)
+
+
+def test_short_move_without_moving_state_ends_after_grace():
+    api = MovingAPI([2])
+    xarm(api).move_joints([0.0] * 7)
+    assert api.polls == 1
+
+
+def test_lift_waits_in_own_loop_too():
+    api = MovingAPI([1, 1, 2])
+    xarm(api).lift()
+    assert api.polls == 3
 
 
 def test_failed_move_is_error_with_controller_code():
@@ -134,8 +224,8 @@ def test_home_lifts_first_then_moves_slowly():
     arm.home()
     up = [431.2, 23.3, 251.9, -176.1, 18.2, -83.2]
     assert motions(api) == [
-        ("set_position", up, 30, True),
-        ("set_servo_angle", [1.0] * 7, 10, True),
+        ("set_position", up, 30, False),
+        ("set_servo_angle", [1.0] * 7, 10, False),
     ]
 
 

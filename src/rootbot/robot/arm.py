@@ -11,10 +11,15 @@ create_arm(cfg) обирає за config: robot.mock.
 - stop(): Ctrl+C, фатальна помилка - рука зупиняється на місці й нікуди не їде;
 - lift(): збій кроку, чекаємо людину - лише вгору від поточної пози;
 - home(): кінець ходу чи гри - спершу lift(), потім у home повільно.
+
+Рух чекаємо у власному циклі (_wait_motion), а не через wait=True у SDK: SDK чекає відповідь
+у `except:` без типу й ковтає Ctrl+C, тож рука доїжджала рух. Наш цикл спить по POLL_S,
+Ctrl+C виходить із move_joints / lift одразу, а викликач робить stop().
 """
 
 import ipaddress
 import logging
+import time
 from typing import Any, Protocol
 
 from rootbot.common.errors import FatalError, TemporaryError
@@ -27,7 +32,17 @@ JOINTS = 7  # xArm 7
 MODE_POSITION = 0  # звичайні рухи з коду
 MODE_FREEDRIVE = 2  # рука вільна, її ведуть руками (навчання поз)
 STATE_READY = 0
+STATE_MOVING = 1
+STATE_PAUSED = 3  # пауза (напр. з xArm Studio): чекаємо далі
 STATE_STOP = 4  # зупинити рух; щоб рухатися знову, потрібен set_state(STATE_READY)
+# 5 буває коротко й під час звичайного руху; довше STOPPED_POLLS опитувань поспіль - зупинка
+STATE_STOPPED = 5
+STOPPED_POLLS = 20
+
+# Очікування руху (_wait_motion): стан і кількість команд беруться з потоку звітів SDK, без запитів
+POLL_S = 0.05  # як часто дивимося на стан; Ctrl+C спрацьовує не пізніше
+START_GRACE_S = 0.5  # рух, який так і не показав «рухаюсь», вважаємо завершеним після цього часу
+MOVE_TIMEOUT_S = 120.0  # довше рух не чекаємо: ArmError
 
 
 class ArmError(RuntimeError):
@@ -149,9 +164,10 @@ class XArm:
             angle=list(joints),
             speed=speed,
             mvacc=self.acc_deg_s2,
-            wait=True,
+            wait=False,
             is_radian=False,
         )
+        self._wait_motion("move_joints")
 
     def home(self) -> None:
         """Спершу lift(), потім у home повільно (home_speed_deg_s)."""
@@ -179,13 +195,14 @@ class XArm:
             yaw=yaw,
             speed=self.lift_speed_mm_s,
             mvacc=self.lift_acc_mm_s2,
-            wait=True,
+            wait=False,
             is_radian=False,
         )
+        self._wait_motion("lift")
 
     def stop(self) -> None:
         """Зупинити рух на місці (set_state 4): перериває й команду, яку контролер ще виконує,
-        напр. після Ctrl+C під час move_joints(wait=True)."""
+        напр. після Ctrl+C під час move_joints."""
         log.warning("XArm: stop")
         self._call("set_state", STATE_STOP)
 
@@ -196,6 +213,36 @@ class XArm:
 
     def close(self) -> None:
         self.api.disconnect()
+
+    def _wait_motion(self, name: str) -> None:
+        """Чекає, поки надісланий рух закінчиться: рука не в стані «рухаюсь» і черга команд порожня.
+
+        Пауза (стан 3) і короткий стан 5 - чекаємо далі.
+        Помилка контролера, зупинка (E-stop, stop()) чи MOVE_TIMEOUT_S - ArmError.
+        Ctrl+C (KeyboardInterrupt) нічого тут не ловить, він іде до викликача.
+        """
+        start = time.monotonic()
+        started = False
+        stopped_polls = 0
+        while True:
+            time.sleep(POLL_S)
+            api = self.api
+            if api.error_code:
+                raise ArmError(
+                    f"xArm {name}: controller error {api.error_code}, warning {api.warn_code}"
+                )
+            state = api.state
+            stopped_polls = stopped_polls + 1 if state == STATE_STOPPED else 0
+            if state == STATE_STOP or stopped_polls >= STOPPED_POLLS:
+                raise ArmError(f"xArm {name}: the arm stopped (state {state})")
+            elapsed = time.monotonic() - start
+            if state == STATE_MOVING:
+                started = True
+            elif state not in (STATE_PAUSED, STATE_STOPPED):
+                if (started or elapsed >= START_GRACE_S) and api.cmd_num == 0:
+                    return
+            if elapsed >= MOVE_TIMEOUT_S:
+                raise ArmError(f"xArm {name}: not finished after {MOVE_TIMEOUT_S:.0f} s")
 
     def _set_mode(self, mode: int) -> None:
         self._call("set_mode", mode)
