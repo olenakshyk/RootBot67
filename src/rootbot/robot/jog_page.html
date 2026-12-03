@@ -64,6 +64,7 @@
       <div><b id="pz">-</b><span>Z mm</span></div>
       <div><b id="pyaw">-</b><span>yaw °</span></div>
     </div>
+    <div id="floor" class="hint"></div>
     <div id="outside">Outside the workspace: only moves back toward it are allowed.</div>
   </section>
 
@@ -120,6 +121,8 @@ function show(s) {
   $("px").textContent = x.toFixed(1); $("py").textContent = y.toFixed(1);
   $("pz").textContent = z.toFixed(1); $("pyaw").textContent = yaw.toFixed(1);
   $("outside").style.display = s.outside ? "block" : "none";
+  $("floor").textContent = s.floor == null ? "Floor: not set yet (set after calibration)"
+                                           : `Floor: Z ≥ ${s.floor.toFixed(1)} mm, never lower`;
   $("resume").style.display = s.stopped ? "block" : "none";
   document.body.classList.toggle("busy", s.busy);
   const stepKey = {1: "1", 5: "2", 20: "3"}[s.step_mm];

@@ -68,3 +68,12 @@ def test_unknown_key_does_nothing(tmp_path):
     s = session(tmp_path)
     assert s.handle("z") is None
     assert s.arm.tcp_pose() == [300, 0, 300, 180, 0, 0]
+
+
+def test_jog_stops_at_the_floor(tmp_path):
+    arm = MockArm(floor_z_mm=30)
+    arm.move_pose([300, 0, 33, 180, 0, 0])
+    ws = Workspace(x=(100, 700), y=(-450, 450), z=(30, 400))
+    s = JogSession(arm, MockGripper(), ws, speed_mm_s=50, points_file=tmp_path / "p.yaml")
+    assert "refused" in s.handle("f")  # 33 - 5 = 28 < 30
+    assert arm.tcp_pose()[2] == 33
