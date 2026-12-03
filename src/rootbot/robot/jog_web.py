@@ -38,6 +38,15 @@ class PointName(BaseModel):
     name: str
 
 
+class Target(BaseModel):
+    label: str
+    x: float
+    y: float
+
+
+SAFE_CLEARANCE_MM = 50  # «Go there» їде на висоті підлога + це
+
+
 class JogController:
     """Потокобезпечна обгортка: один рух за раз, STOP поза чергою."""
 
@@ -48,6 +57,7 @@ class JogController:
         self.stopped = False
         self.freedrive = False
         self.gripper: float | None = None
+        self.target: Target | None = None  # наступна ціль для «Go there»
 
     def run(self, action, *args):
         if self.stopped:
@@ -113,6 +123,7 @@ class JogController:
             "freedrive": self.freedrive,
             "message": self.message,
             "points": self.session.point_names(),
+            "target": self.target.model_dump() if self.target else None,
         }
 
     def gripper_to(self, value: float) -> str:
@@ -173,6 +184,22 @@ def create_app(session: JogSession, token: str | None = None) -> tuple[FastAPI, 
         if not name:
             raise HTTPException(400, "empty point name")
         return ctl.run(session.save_point, name)
+
+    @app.post("/api/target")
+    def set_target(body: Target, k: str = Query("")) -> dict:
+        """Задати наступну ціль (з ноутбука); рука не рухається, доки на телефоні не натиснуть."""
+        check(k)
+        ctl.target = body
+        ctl.message = f"next target: {body.label}"
+        return ctl.state()
+
+    @app.post("/api/go_target")
+    def go_target(k: str = Query("")) -> dict:
+        check(k)
+        t = ctl.target
+        if t is None:
+            raise HTTPException(409, "no target set")
+        return ctl.run(session.go_above, t.x, t.y, SAFE_CLEARANCE_MM)
 
     @app.post("/api/stop")
     def stop(k: str = Query("")) -> dict:

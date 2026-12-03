@@ -98,6 +98,19 @@ class JogSession:
         self.arm.move_pose(target, self.speed_mm_s)
         return self.status()
 
+    def go_above(self, x: float, y: float, clearance_mm: float) -> str:
+        """Над точкою x, y на безпечній висоті: спершу вгору (якщо нижче), далі лише по x, y.
+        Безпечна висота - підлога + clearance_mm (без підлоги - поточна висота, лише не нижче).
+        Орієнтація інструмента та сама."""
+        pose = self.arm.tcp_pose()
+        floor = getattr(self.arm, "floor_z_mm", None)
+        safe_z = max(pose[2], floor + clearance_mm) if floor is not None else pose[2]
+        if safe_z > pose[2]:
+            up = self.move_to([*pose[:2], safe_z, *pose[3:]])
+            if up.startswith("refused"):
+                return up
+        return self.move_to([x, y, safe_z, *pose[3:]])
+
     def tool_down_target(self) -> list[float]:
         x, y, z, _, _, yaw = self.arm.tcp_pose()
         return [x, y, z, 180.0, 0.0, yaw]
