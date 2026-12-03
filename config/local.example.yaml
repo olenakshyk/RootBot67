@@ -9,6 +9,10 @@ robot:
 
 camera:
   # source: pipewire         # RealSense via PipeWire (Linux): works on USB 2, needs no pyrealsense2
+  # On USB 2 use exactly this (docs/getting-started.md -> "Камера RealSense: немає кадрів"):
+  # resolution: [1280, 720]
+  # pipewire:
+  #   fps: 6                 # 15-30 fps over USB 2 gives cut-off frames; 8 does not start at 1280x720
   # source: folder           # no camera: frames from camera.folder
   # folder: data/samples
   # serial: "000000000000"   # RealSense serial number, only if several cameras are connected
