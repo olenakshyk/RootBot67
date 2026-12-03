@@ -69,12 +69,22 @@ class Arm(Protocol):
 
     def move_joints(self, joints: list[float], speed_deg_s: float | None = None) -> None: ...
 
+    def tcp_pose(self) -> list[float]:
+        """Поза кінця руки: x, y, z (мм), roll, pitch, yaw (градуси), система бази."""
+        ...
+
+    def move_pose(self, pose: list[float], speed_mm_s: float | None = None) -> None:
+        """Лінійний рух кінця руки в позу x, y, z, roll, pitch, yaw; повертається, коли стала.
+        Межі робочої зони перевіряє викликач (robot/workspace.py)."""
+        ...
+
 
 class MockArm:
     """Рука без робота: нічого не рухає, лише пише в лог і пам'ятає кути."""
 
     def __init__(self, lift_mm: float = 0) -> None:
         self._joints = [0.0] * JOINTS
+        self._pose = [300.0, 0.0, 300.0, 180.0, 0.0, 0.0]
         self.lift_mm = lift_mm
 
     def home(self) -> None:
@@ -93,6 +103,13 @@ class MockArm:
     def move_joints(self, joints: list[float], speed_deg_s: float | None = None) -> None:
         log.info(f"MockArm: move_joints {joints}")
         self._joints = list(joints)
+
+    def tcp_pose(self) -> list[float]:
+        return list(self._pose)
+
+    def move_pose(self, pose: list[float], speed_mm_s: float | None = None) -> None:
+        log.info(f"MockArm: move_pose {[round(p, 1) for p in pose]}")
+        self._pose = list(pose)
 
 
 class XArm:
@@ -115,8 +132,10 @@ class XArm:
         max_z_mm: float,
         home_speed_deg_s: float,
         home_joints: list[float] | None = None,
+        linear_speed_mm_s: float = 50,
     ) -> None:
         self.api = api
+        self.linear_speed_mm_s = linear_speed_mm_s
         self.speed_deg_s = speed_deg_s
         self.acc_deg_s2 = acc_deg_s2
         self.lift_mm = lift_mm
@@ -185,20 +204,29 @@ class XArm:
             log.info(f"XArm: lift skipped, z {z:.0f} mm is already at the limit {self.max_z_mm}")
             return
         log.info(f"XArm: lift z {z:.0f} -> {target_z:.0f} mm at {self.lift_speed_mm_s} mm/s")
+        self.move_pose([x, y, target_z, roll, pitch, yaw], self.lift_speed_mm_s)
+
+    def move_pose(self, pose: list[float], speed_mm_s: float | None = None) -> None:
+        """Лінійний рух кінця руки (set_position); швидкість за замовчуванням linear_speed_mm_s."""
+        if len(pose) != 6:
+            raise ValueError(f"expected x, y, z, roll, pitch, yaw, got {len(pose)} values")
+        speed = speed_mm_s or self.linear_speed_mm_s
+        log.info(f"XArm: move_pose {[round(p, 1) for p in pose]} at {speed} mm/s")
+        x, y, z, roll, pitch, yaw = pose
         self._call(
             "set_position",
             x=x,
             y=y,
-            z=target_z,
+            z=z,
             roll=roll,
             pitch=pitch,
             yaw=yaw,
-            speed=self.lift_speed_mm_s,
+            speed=speed,
             mvacc=self.lift_acc_mm_s2,
             wait=False,
             is_radian=False,
         )
-        self._wait_motion("lift")
+        self._wait_motion("move_pose")
 
     def stop(self) -> None:
         """Зупинити рух на місці (set_state 4): перериває й команду, яку контролер ще виконує,
@@ -292,6 +320,7 @@ def create_arm(cfg: dict) -> Arm:
             max_z_mm=r["workspace_mm"]["z"][1],
             home_speed_deg_s=r["home_speed_deg_s"],
             home_joints=r.get("home_joints_deg"),
+            linear_speed_mm_s=r["speed_mm_s"],
         )
     except ArmError as e:
         api.disconnect()

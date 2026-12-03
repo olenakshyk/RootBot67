@@ -194,6 +194,23 @@ def test_lift_waits_in_own_loop_too():
     assert api.polls == 3
 
 
+def test_move_pose_is_linear_and_waits():
+    api = MovingAPI([1, 2])
+    arm = xarm(api, linear_speed_mm_s=40)
+    pose = [400.0, 0.0, 150.0, 180.0, 0.0, 0.0]
+    arm.move_pose(pose)
+    arm.move_pose(pose, speed_mm_s=10)
+    moves = [c for c in api.calls if c[0] == "set_position"]
+    assert moves == [("set_position", pose, 40, False), ("set_position", pose, 10, False)]
+    assert arm.tcp_pose() == pose
+
+
+def test_mock_arm_remembers_pose():
+    arm = MockArm()
+    arm.move_pose([1, 2, 3, 4, 5, 6])
+    assert arm.tcp_pose() == [1, 2, 3, 4, 5, 6]
+
+
 def test_failed_move_is_error_with_controller_code():
     arm = xarm(FakeAPI(fail={"set_servo_angle"}))
     with pytest.raises(ArmError, match="set_servo_angle failed: code 1, controller error 31"):
