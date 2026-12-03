@@ -19,6 +19,7 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
+from rootbot.robot.arm import BelowFloorError
 from rootbot.robot.jog import MOVES, STEPS, JogSession
 
 log = logging.getLogger(__name__)
@@ -70,6 +71,8 @@ class JogController:
             self.message = action(*args) or ""
         except HTTPException:
             raise
+        except BelowFloorError as exc:  # відмова до руху: рука не рухалась, Resume не потрібен
+            self.message = f"refused: {exc}"
         except Exception as exc:  # ArmError, TemporaryError гріппера, ...
             # помилка контролера лишається, доки її не стерти: далі лише Resume
             self.stopped = True

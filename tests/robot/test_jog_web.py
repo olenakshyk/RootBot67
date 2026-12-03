@@ -153,3 +153,11 @@ def test_go_without_target(client):
 def test_50_mm_step(client):
     post(client, "step", {"key": "4"})
     assert post(client, "move", {"key": "w"}).json()["pose"][0] == 350
+
+
+def test_floor_refusal_is_not_a_stop(client, session):
+    session.arm.floor_z_mm = 300
+    r = post(client, "move", {"key": "f"})  # 300 - 5 < 300
+    assert r.status_code == 200 and "below the floor" in r.json()["message"]
+    assert r.json()["stopped"] is False
+    assert post(client, "move", {"key": "w"}).status_code == 200  # далі працює без Resume
