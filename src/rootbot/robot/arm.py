@@ -168,6 +168,7 @@ class XArm:
         home_joints: list[float] | None = None,
         linear_speed_mm_s: float = 50,
         floor_z_mm: float | None = None,
+        clear_error: bool = False,
     ) -> None:
         self.api = api
         self.linear_speed_mm_s = linear_speed_mm_s
@@ -180,9 +181,14 @@ class XArm:
         self.max_z_mm = max_z_mm
         self.home_speed_deg_s = home_speed_deg_s
         self.home_joints = home_joints
+        if api.error_code and clear_error:
+            log.warning(f"XArm: clearing controller error {describe_error(api.error_code)}")
+            self._call("clean_error")
+            self._call("clean_warn")
         if api.error_code:
             raise ArmError(
-                f"xArm controller error {api.error_code}: clear it in xArm Studio and retry"
+                f"xArm controller error {describe_error(api.error_code)}: "
+                "clear it in xArm Studio and retry"
             )
         self._call("motion_enable", enable=True)
         self._set_mode(MODE_POSITION)
@@ -345,7 +351,9 @@ class XArm:
         return data
 
 
-def create_arm(cfg: dict) -> Arm:
+def create_arm(cfg: dict, clear_error: bool = False) -> Arm:
+    """clear_error: стерти помилку контролера при старті (лише ручні інструменти, де людина
+    дивиться на руку: jog_phone.py). Гра стартує лише з чистою рукою."""
     r = cfg["robot"]
     if r.get("mock", False):
         return MockArm(lift_mm=r["lift_mm"], floor_z_mm=r.get("floor_z_mm"))
@@ -379,6 +387,7 @@ def create_arm(cfg: dict) -> Arm:
             home_joints=r.get("home_joints_deg"),
             linear_speed_mm_s=r["speed_mm_s"],
             floor_z_mm=r.get("floor_z_mm"),
+            clear_error=clear_error,
         )
     except ArmError as e:
         api.disconnect()
