@@ -70,6 +70,12 @@
     <div id="outside">Outside the workspace: only moves back toward it are allowed.</div>
   </section>
 
+  <section class="card" id="acard" style="display:none">
+    <h2>Actions</h2>
+    <div id="alist"></div>
+    <p class="hint">Run: the arm does it by itself. Tap twice. STOP works all the time.</p>
+  </section>
+
   <section class="card" id="tcard" style="display:none">
     <h2>Targets</h2>
     <div id="tlist"></div>
@@ -131,7 +137,7 @@
   </section>
 </main>
 <script>
-let shownTargets = "";
+let shownTargets = "", shownActions = "";
 const K = new URLSearchParams(location.search).get("k") || "";
 const $ = (id) => document.getElementById(id);
 const msg = $("msg");
@@ -148,6 +154,15 @@ function show(s) {
   $("resume").style.display = s.stopped ? "block" : "none";
   document.body.classList.toggle("busy", s.busy);
   document.body.classList.toggle("free", s.freedrive);
+  $("acard").style.display = s.actions.length ? "block" : "none";
+  const asig = JSON.stringify(s.actions);
+  if (asig !== shownActions) {
+    shownActions = asig;
+    $("alist").innerHTML = s.actions.map((a, i) =>
+      `<div class="row" style="margin-bottom:8px;align-items:center"><div style="font-weight:600">${a.label.replace(/[<&]/g, "")}</div>` +
+      `<button class="tgo arun" data-i="${i}">Run</button></div>`).join("");
+    document.querySelectorAll(".arun").forEach(b => b.onclick = () => goTap(b, "run_action"));
+  }
   $("tcard").style.display = s.targets.length ? "block" : "none";
   const sig = JSON.stringify(s.targets);
   if (sig !== shownTargets) {
@@ -155,7 +170,7 @@ function show(s) {
     $("tlist").innerHTML = s.targets.map((t, i) =>
       `<div class="row" style="margin-bottom:8px;align-items:center"><div style="font-weight:600">${t.label.replace(/[<&]/g, "")}</div>` +
       `<button class="tgo" data-i="${i}">Go</button></div>`).join("");
-    document.querySelectorAll(".tgo").forEach(b => b.onclick = () => goTap(b));
+    document.querySelectorAll("#tlist .tgo").forEach(b => b.onclick = () => goTap(b, "go_target"));
   }
   const stepKey = {1: "1", 5: "2", 20: "3", 50: "4"}[s.step_mm];
   document.querySelectorAll("#steps button").forEach(b => b.classList.toggle("on", b.dataset.step === stepKey));
@@ -203,15 +218,16 @@ $("free").onclick = () => {
   call("freedrive", {value: 1});
 };
 let goArmed = null;
-function goTap(b) {
+function goTap(b, path) {
   if (goArmed !== b) {
-    document.querySelectorAll(".tgo").forEach(x => { x.style.background = ""; x.textContent = "Go"; });
+    const name = (x) => x.classList.contains("arun") ? "Run" : "Go";
+    document.querySelectorAll(".tgo").forEach(x => { x.style.background = ""; x.textContent = name(x); });
     goArmed = b; b.style.background = "#b26a00"; b.textContent = "Again";
-    setTimeout(() => { if (goArmed === b) { goArmed = null; b.style.background = ""; b.textContent = "Go"; } }, 3000);
+    setTimeout(() => { if (goArmed === b) { goArmed = null; b.style.background = ""; b.textContent = name(b); } }, 3000);
     return;
   }
-  goArmed = null; b.style.background = ""; b.textContent = "Go";
-  call("go_target", {value: Number(b.dataset.i)});
+  goArmed = null; b.style.background = ""; b.textContent = b.classList.contains("arun") ? "Run" : "Go";
+  call(path, {value: Number(b.dataset.i)});
 }
 $("lock").onclick = () => call("freedrive", {value: 0});
 $("psave").onclick = () => { const n = $("pname").value.trim(); if (n) call("save", {name: n}).then(d => { if (d) $("pname").value = ""; }); };

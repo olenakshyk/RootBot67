@@ -155,6 +155,17 @@ def test_50_mm_step(client):
     assert post(client, "move", {"key": "w"}).json()["pose"][0] == 350
 
 
+def test_actions_run_with_params_and_unknown_is_refused(session):
+    got = []
+    app, _ = create_app(session, token="123456", actions={"hello": lambda p: got.append(p) or "hi"})
+    c = TestClient(app)
+    assert post(c, "actions", [{"label": "x", "name": "nope"}]).status_code == 400
+    post(c, "actions", [{"label": "Say hi", "name": "hello", "params": {"n": 1}}])
+    r = post(c, "run_action", {"value": 0})
+    assert r.json()["message"] == "hi" and got == [{"n": 1}]
+    assert post(c, "run_action", {"value": 5}).status_code == 409
+
+
 def test_floor_refusal_is_not_a_stop(client, session):
     session.arm.floor_z_mm = 300
     r = post(client, "move", {"key": "f"})  # 300 - 5 < 300
