@@ -3,7 +3,8 @@
 Зовнішній опис: docs/architecture.md -> app -> OperatorServer;
 вимоги: docs/requirements/operator-server.md.
 
-Як влаштовано: FastAPI (uvicorn) працюватиме у фоновому потоці, Orchestrator — у головному.
+Як влаштовано: FastAPI (uvicorn, app/operator_api.py) працює у фоновому потоці, Orchestrator —
+у головному.
 Сигнали: методи-обробники кладуть їх у queue.Queue (потокобезпечна),
 Orchestrator бере next_signal().
 Чого бот чекає від людини — WaitingFor у BotStatus.waiting_for (None — нічого, бот зайнятий).
@@ -17,8 +18,8 @@ Orchestrator бере next_signal().
 
 Сигнали, які згодом замінить робот, позначені AUT-n: docs/autonomy.md.
 
-Поки є лише ця частина в одній програмі; HTTP (шляхи, конфіг, FastAPI) — пізніше.
-Методи для застосунку вже названі так, як їх викликатимуть обробники HTTP.
+Тут немає нічого про HTTP: обробники в operator_api.py лише викликають методи нижче,
+тож у тестах Orchestrator сигнали можна подавати напряму.
 """
 
 from __future__ import annotations
@@ -30,7 +31,7 @@ from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import Any
 
-from rootbot.common.types import Faction, OrderCard, Suit
+from rootbot.common.types import Faction, OrderCard
 
 
 @dataclass(frozen=True)
@@ -49,6 +50,14 @@ class CardGiven:
 
 
 @dataclass(frozen=True)
+class KeepRemoved:
+    """Keep знищено під час ходу людини (тимчасово: AUT-13).
+
+    Камера не відрізняє «Keep знято» від «Keep не побачила», тому без сигналу бот пам'ятає старий.
+    """
+
+
+@dataclass(frozen=True)
 class OrderCardRevealed:
     """Відкрита карта наказу. Тимчасово її вводить людина (AUT-1)."""
 
@@ -63,7 +72,7 @@ class DiceRolled:
     vagabond_swords: int | None = None  # непошкоджені мечі, якщо захищається Бродяга
 
 
-Signal = YourTurn | EndGame | CardGiven | OrderCardRevealed | DiceRolled
+Signal = YourTurn | EndGame | CardGiven | KeepRemoved | OrderCardRevealed | DiceRolled
 
 
 class WaitingFor(Enum):
@@ -75,7 +84,7 @@ class WaitingFor(Enum):
 
 
 ACCEPTED_SIGNALS: dict[WaitingFor | None, tuple[type[Signal], ...]] = {
-    WaitingFor.YOUR_TURN: (YourTurn, CardGiven),
+    WaitingFor.YOUR_TURN: (YourTurn, CardGiven, KeepRemoved),
     WaitingFor.ORDER_CARD: (OrderCardRevealed,),
     WaitingFor.DICE: (DiceRolled,),
 }
@@ -122,15 +131,11 @@ class OperatorServer:
     def card_given(self) -> None:
         self._accept(CardGiven())
 
-    def order_card(self, card: OrderCard) -> None:
-        """Приймає карту наказу: масть не ANY, у вартості крафту немає BIRD.
+    def keep_removed(self) -> None:
+        self._accept(KeepRemoved())
 
-        Некоректна карта піднімає SignalRejected з описом, що не так.
-        """
-        if card.suit is Suit.ANY:
-            raise SignalRejected("OrderCardRevealed rejected: card suit cannot be ANY")
-        if Suit.BIRD in card.craft_cost:
-            raise SignalRejected("OrderCardRevealed rejected: craft cost cannot contain BIRD")
+    def order_card(self, card: OrderCard) -> None:
+        """Приймає карту наказу. Масті перевіряє сам OrderCard: некоректну карту не створити."""
         self._accept(OrderCardRevealed(card))
 
     def dice_rolled(self, rolls: Sequence[int], vagabond_swords: int | None = None) -> None:

@@ -142,18 +142,6 @@ def test_normal_order_card_accepted():
     assert s.next_signal() == OrderCardRevealed(card)
 
 
-@pytest.mark.parametrize(
-    "card",
-    [OrderCard(Suit.ANY, ()), OrderCard(Suit.FOX, (Suit.BIRD,))],
-)
-def test_invalid_order_card_rejected(card):
-    s = server(WaitingFor.ORDER_CARD)
-    with pytest.raises(SignalRejected, match="OrderCardRevealed"):
-        s.order_card(card)
-    assert s.next_signal() is None
-    assert s.current_state().waiting_for == WaitingFor.ORDER_CARD
-
-
 # --- перевірка кидка ---
 
 
