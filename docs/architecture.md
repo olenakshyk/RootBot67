@@ -13,7 +13,7 @@
 ```mermaid
 flowchart TB
     subgraph opapp [Застосунок оператора]
-        BTN[Хід бота / Карту дано]
+        BTN[Хід бота / Карта наказу / Кубики / Карту дано / Кінець гри]
     end
     subgraph app [app]
         MAIN[main]
@@ -35,6 +35,7 @@ flowchart TB
         SC[scan]
         PP[Manipulator]
         ARM[arm]
+        GR[gripper]
     end
 
     MAIN -- запускає --> LOOP
@@ -47,6 +48,7 @@ flowchart TB
     PD --> BD --> CAMV
     SC --> ARM
     PP --> ARM
+    PP --> GR
     BOT --> STATE --> BOARD
 ```
 
@@ -55,16 +57,18 @@ flowchart TB
 ### app — точка входу й оркестратор партії
 
 - **`main`** — запускає програму (`python -m rootbot.app.main`): читає конфігурацію, створює всі компоненти
-  і запускає `Orchestrator`. Якщо компонент не створився — зупиняється з повідомленням. Код: [`app/main.py`](../src/rootbot/app/main.py).
+  і запускає `Orchestrator`. Якщо компонент не створився — зупиняється з повідомленням. При будь-якому
+  завершенні рука йде в home, а гріппер відкривається й від'єднується. Код: [`app/main.py`](../src/rootbot/app/main.py).
 - **`Orchestrator`** — веде партію: Behaviour Tree на `py_trees` ([ADR 0007](decisions/0007-behaviour-tree.md)). Чекає
   сигналів із застосунку й проводить хід — огляд → стан дошки (`vision`) → Світанок → День крок за кроком (`game`) →
   перенесення фігурок (`robot`) → Вечір → home. Невдалий крок повторює, потім чекає людину. Сам нічого не рахує й не
   рухає. Вимоги: [requirements/orchestrator.md](requirements/orchestrator.md). Код: [`app/orchestrator.py`](../src/rootbot/app/orchestrator.py).
 - **`MovePlanner`** — дії бота → конкретні переміщення: яких котів узяти й куди поставити (вільне місце в колі галявини шукає сам), жетон рахунку.
   Код: [`app/move_planner.py`](../src/rootbot/app/move_planner.py).
-- **`OperatorServer`** — зв'язок із застосунком оператора: приймає сигнали й віддає поточний стан бота. Працює у
-  фоновому потоці тієї самої програми; сигнали — через `queue.Queue`, стан — спільний об'єкт під `threading.Lock`
-  ([ADR 0006](decisions/0006-operator-app.md)). Вимоги й методи: [requirements/operator-server.md](requirements/operator-server.md).
+- **`OperatorServer`** — зв'язок із застосунком оператора: приймає сигнали й віддає поточний стан бота. Приймає лише
+  сигнал, якого бот чекає зараз (`WaitingFor`), і «Кінець гри» будь-коли. Сигнали — через `queue.Queue`, стан —
+  спільний об'єкт під `threading.Lock` ([ADR 0006](decisions/0006-operator-app.md)). Зараз це частина тієї самої
+  програми; HTTP-сервер у фоновому потоці — заплановано. Вимоги й методи: [requirements/operator-server.md](requirements/operator-server.md).
   Код: [`app/operator_ui.py`](../src/rootbot/app/operator_ui.py).
 
 ### game — правила бота: стан дошки + карта наказу → дії
@@ -76,23 +80,24 @@ flowchart TB
 
 ### vision — кадри огляду → стан дошки
 
-- **`Detector`** — головний клас зору: з кадрів огляду знаходить фігурки, приписує їх до галявин, рахує котів у запасі на планшеті бота: каже лише, хто де стоїть. Повертає `BoardObservation` і `RecheckRequest` — що варто переглянути, щоб уточнити його (цикл покращень). Код: [`vision/detector.py`](../src/rootbot/vision/detector.py).
+- **`Detector`** — головний клас зору: з кадрів огляду знаходить фігурки й приписує їх до галявин: каже лише, хто де стоїть. Заплановано: коти в запасі на планшеті бота, маркери рахунку. Повертає `BoardObservation` і `RecheckRequest` — що варто переглянути, щоб уточнити його (цикл покращень). Код: [`vision/detector.py`](../src/rootbot/vision/detector.py).
 - **`PieceDetectorModel`** — модель фігурок за інтерфейсом: кадри → рамки (`PieceBox`). Реалізацію (YOLO тощо) обирає конфіг; поки заглушка. Код: [`vision/piece_detector_model.py`](../src/rootbot/vision/piece_detector_model.py).
 - **`BoardMask`** — частина дошки як растр у мм: що треба побачити в огляді (уся дошка, галявини, інше) і скільки її покривають кадри. Код: [`vision/board_mask.py`](../src/rootbot/vision/board_mask.py).
 - **`board_detector`** — знаходить дошку й планшет бота на кадрі за їхнім малюнком: `BoardHomography` — піксель ↔ мм дошки й яку частину дошки видно ([vision.md](vision.md)). Вимоги до зору: [requirements/detector.md](requirements/detector.md). Код: [`vision/board_detector.py`](../src/rootbot/vision/board_detector.py).
 - **`board_reference`** — еталон дошки й планшета: знімок → вирівняне зображення в мм + характерні точки. Готується один раз скриптом `scripts/make_board_reference.py`. Код: [`vision/board_reference.py`](../src/rootbot/vision/board_reference.py).
-- **`geometry`** — рамка фігурки на кадрі → точка її основи → точка на площині дошки в мм ([calibration.md](calibration.md)). Код: [`vision/geometry.py`](../src/rootbot/vision/geometry.py).
-- **`camera`** — кадри з камери RealSense і її параметри; може читати кадри з диска. Код: [`vision/camera.py`](../src/rootbot/vision/camera.py).
-- **`observation`** — `BoardObservation` — що `vision` повертає в `app`: фігурки по галявинах, де стоять воїни бота, вільні місця, впевненість, поза дошки в системі робота (`board_pose`). Код: [`vision/observation.py`](../src/rootbot/vision/observation.py).
+- **`geometry`** (заплановано) — рамка фігурки на кадрі → точка її основи → точка на площині дошки в мм ([calibration.md](calibration.md)). Зараз цей перехід робить `Detector` через `BoardHomography`.
+- **`camera`** — кадри для огляду: `FolderCamera` читає їх з теки на диску (`camera.source: folder`); камера RealSense — заплановано. Код: [`vision/camera.py`](../src/rootbot/vision/camera.py).
+- **`observation`** — `BoardObservation` — що `vision` повертає в `app`: кількості фігурок по галявинах (`pieces`), де стоїть кожна фігурка по фракціях (`positions`), усі зайняті точки разом із Keep (`occupied`), галявина Keep (`keep_clearing`), ПО з доріжки рахунку (`scores`, читання маркерів — заплановано), впевненість (`confidence`). Код: [`vision/observation.py`](../src/rootbot/vision/observation.py).
 
-Детектор фігурок навчається окремо в [`ml/`](ml.md); до програми доходять лише ваги в `models/`.
+Детектор фігурок навчається окремо в [`ml/`](ml.md) *(з'явиться з ML-PR)*; до програми доходять лише ваги в `models/`.
 
 ### robot — рука: огляд і перенесення фігурок
 
-- **`Manipulator`** — переносить одну фігурку: взяти в одній точці, поставити в іншій (галявина або планшет бота). На вхід `PieceMoveTask`. Перевіряє, що точки в робочій зоні, до руху. Код: [`robot/manipulator.py`](../src/rootbot/robot/manipulator.py).
-- **`Scanner`** — огляд: рука стає в оглядові пози й знімає кадри на зупинках (спершу майже згори; на `RecheckRequest` детектора сам вирішує, як дознімати); кадр зблизька перед захватом. Код: [`robot/scan.py`](../src/rootbot/robot/scan.py).
-- **`arm`** — рука: `XArm` (справжня, через xArm SDK) і `MockArm` (без робота). Решта коду знає лише `Protocol` `Arm`, тож вони взаємозамінні. Код: [`robot/arm.py`](../src/rootbot/robot/arm.py).
-- **`hand_eye`** — де камера на руці: поза камери для будь-якої пози руки ([calibration.md](calibration.md)). Код: [`robot/hand_eye.py`](../src/rootbot/robot/hand_eye.py).
+- **`Manipulator`** — переносить одну фігурку рукою й гріппером: взяти в одній точці (закрити гріппер), поставити в іншій (відкрити) — галявина або планшет бота. На вхід `PieceMoveTask`. Поки заглушка: пише задачу в лог. Заплановано: рух руки й гріппера та перевірка, що точки в робочій зоні, до руху. Код: [`robot/manipulator.py`](../src/rootbot/robot/manipulator.py).
+- **`Scanner`** — огляд: рука стає в оглядові пози й знімає кадри на зупинках (спершу майже згори; на `RecheckRequest` детектора сам вирішує, як дознімати). Поки поз немає: один кадр з поточного місця на кожен огляд. Заплановано: кадр зблизька перед захватом. Код: [`robot/scan.py`](../src/rootbot/robot/scan.py).
+- **`gripper`** — гріппер руки: позиція 0.0 (закрито) .. 1.0 (відкрито), тип за config `robot.gripper` (`mock` | `ufactory` | `somatic`). Решта коду знає лише `Protocol` `Gripper`. Код: [`robot/gripper.py`](../src/rootbot/robot/gripper.py), деталі: [robot.md](robot.md).
+- **`arm`** — рука: `MockArm` (без робота, рухи пишуться в лог) і `XArm` (справжня, через xArm SDK; заплановано). Решта коду знає лише `Protocol` `Arm`, тож вони взаємозамінні. Код: [`robot/arm.py`](../src/rootbot/robot/arm.py).
+- **`hand_eye`** (заплановано) — де камера на руці: поза камери для будь-якої пози руки ([calibration.md](calibration.md)).
 - **`transforms`** — перетворення точок і поз між системами координат: камера, фланець, робот, дошка. Код: [`robot/transforms.py`](../src/rootbot/robot/transforms.py).
 
 ### common — спільні типи
@@ -118,7 +123,7 @@ sequenceDiagram
     Vis-->>App: BoardObservation
     App->>Game: Світанок (стан)
     Game-->>App: очки
-    Op->>App: «Карту дано»
+    Op->>App: карта наказу (order_card)
     loop День крок за кроком: бій → рух → набір
         App->>Game: наступний крок (актуальний стан)
         Game-->>App: дія
@@ -126,6 +131,10 @@ sequenceDiagram
             App->>Op: кинути кубики, скільки випало
             App->>Game: resolve_battle
             Game-->>App: BattleResult
+            App->>Rob: зняти втрати бота, home
+            App->>Op: що зняти кожній фракції людей
+            Op->>App: зняли, «Хід бота»
+            App->>Vis: огляд галявин боїв
         end
         App->>Rob: PieceMoveTask × N
     end
@@ -141,7 +150,7 @@ sequenceDiagram
 | --- | --- |
 | Системи координат, калібрування камери на руці | [calibration.md](calibration.md) |
 | Конфігурація (`config/`) | [config/default.yaml](../config/default.yaml) — коментарі біля кожного параметра |
-| ML: датасети й навчання детектора | [ml.md](ml.md), [ADR 0004](decisions/0004-ml-pipeline.md) |
+| ML: датасети й навчання детектора | [ml.md](ml.md) *(з'явиться з ML-PR)*, [ADR 0004](decisions/0004-ml-pipeline.md) *(з'явиться з ML-PR)* |
 | Вимоги до компонентів (FR / NFR) | [requirements/](requirements/) |
 | Що зараз робить людина, а згодом робот | [autonomy.md](autonomy.md) |
 | Рішення й чому так | [decisions/](decisions/) |

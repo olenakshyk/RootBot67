@@ -1,6 +1,6 @@
 # Спільні типи: масті, фракції, вид фігурки, ID галявин, кількість фігурок, карта наказу,
 # точка на дошці (мм), поза в просторі (поворот + зсув).
-# Це контракт між модулями (docs/architecture.md#ключові-інтерфейси): змінюємо лише через PR,
+# Це контракт між модулями (docs/architecture.md#common--спільні-типи): змінюємо лише через PR,
 # який переглядають власники всіх модулів, що їх використовують.
 from __future__ import annotations
 
@@ -62,10 +62,14 @@ class OrderCard:
 
 @dataclass(frozen=True)
 class BoardPoint:
-    """Точка в системі координат дошки, мм (docs/architecture.md#системи-координат)."""
+    """Точка в системі координат дошки, мм (docs/calibration.md#системи-координат)."""
 
     x: float
     y: float
+
+    def distance_to(self, other: BoardPoint) -> float:
+        """Відстань до іншої точки, мм."""
+        return math.dist((self.x, self.y), (other.x, other.y))
 
 
 @dataclass(frozen=True, eq=False)
