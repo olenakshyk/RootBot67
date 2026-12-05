@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 import secrets
 import threading
+from collections.abc import Callable
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Query
@@ -39,6 +40,12 @@ class PointName(BaseModel):
     name: str
 
 
+class Action(BaseModel):
+    label: str
+    name: str  # ключ у словнику дій, переданому в create_app
+    params: dict = {}
+
+
 class Target(BaseModel):
     label: str
     x: float
@@ -59,6 +66,7 @@ class JogController:
         self.freedrive = False
         self.gripper: float | None = None
         self.targets: list[Target] = []  # цілі для «Go there» (з ноутбука)
+        self.actions: list[Action] = []  # дії для «Run» (з ноутбука)
 
     def run(self, action, *args):
         if self.stopped:
@@ -132,6 +140,7 @@ class JogController:
             "message": self.message,
             "points": self.session.point_names(),
             "targets": [t.model_dump() for t in self.targets],
+            "actions": [a.model_dump() for a in self.actions],
         }
 
     def gripper_to(self, value: float) -> str:
@@ -140,8 +149,14 @@ class JogController:
         return f"gripper {self.gripper:.3f}{note}"
 
 
-def create_app(session: JogSession, token: str | None = None) -> tuple[FastAPI, str]:
-    """Застосунок і код доступу (випадковий, якщо не задано)."""
+def create_app(
+    session: JogSession,
+    token: str | None = None,
+    actions: dict[str, Callable[[dict], str]] | None = None,
+) -> tuple[FastAPI, str]:
+    """Застосунок і код доступу (випадковий, якщо не задано). actions: назва -> функція(params),
+    що повертає текст для оператора; які з них показати й з якими params, задає ноутбук."""
+    actions = actions or {}
     token = token or f"{secrets.randbelow(10**6):06d}"
     ctl = JogController(session)
     app = FastAPI(title="RootBot arm jog")
@@ -218,6 +233,26 @@ def create_app(session: JogSession, token: str | None = None) -> tuple[FastAPI, 
             raise HTTPException(409, f"no target {i}")
         t = ctl.targets[i]
         return ctl.run(session.go_above, t.x, t.y, SAFE_CLEARANCE_MM)
+
+    @app.post("/api/actions")
+    def set_actions(body: list[Action], k: str = Query("")) -> dict:
+        check(k)
+        unknown = [a.name for a in body if a.name not in actions]
+        if unknown:
+            raise HTTPException(400, f"unknown actions {unknown}, known: {sorted(actions)}")
+        ctl.actions = body
+        ctl.message = f"{len(body)} actions set"
+        return ctl.state()
+
+    @app.post("/api/run_action")
+    def run_action(body: GripperValue, k: str = Query("")) -> dict:
+        check(k)
+        i = int(body.value)
+        if not 0 <= i < len(ctl.actions):
+            raise HTTPException(409, f"no action {i}")
+        a = ctl.actions[i]
+        ctl.message = f"running: {a.label}"
+        return ctl.run(actions[a.name], a.params)
 
     @app.post("/api/stop")
     def stop(k: str = Query("")) -> dict:
