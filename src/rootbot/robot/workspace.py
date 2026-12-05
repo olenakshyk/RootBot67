@@ -3,8 +3,8 @@
 Другий рівень захисту після safety boundary в xArm Studio. Перевіряємо ДО руху: точку поза зоною
 рука не отримує.
 
-Низ зони по z піднімається до підлоги robot.floor_z_mm (дошку дряпати не можна); саму
-підлогу ще й перевіряє рука (arm.check_floor), тож вона діє й для кодів, що зону не питають.
+Підлога robot.floor_z_mm (дошку дряпати не можна) - окремо, її перевіряє сама рука
+(arm.check_floor) на кожному русі, тож вона діє навіть з дуже широкою зоною.
 
 Рука може вже стояти поза зоною (напр. висока поза огляду дошки). Тоді дозволено рух, що по
 кожній осі поза зоною не віддаляється від неї: так руку можна повернути в зону, а не застрягти.
@@ -44,11 +44,7 @@ class Workspace:
 
 
 def create_workspace(cfg: dict) -> Workspace:
-    """Межі з robot.workspace_mm; низ по z - не нижче підлоги robot.floor_z_mm, якщо вона є."""
-    r = cfg["robot"]
-    w = r["workspace_mm"]
-    z_low, z_high = w["z"]
-    floor = r.get("floor_z_mm")
-    if floor is not None:
-        z_low = max(z_low, floor)
-    return Workspace(x=tuple(w["x"]), y=tuple(w["y"]), z=(z_low, z_high))
+    """Межі з robot.workspace_mm. Підлогу (robot.floor_z_mm) тут не беремо: її перевіряє сама рука
+    (arm.check_floor) з ясним повідомленням «below the floor»."""
+    w = cfg["robot"]["workspace_mm"]
+    return Workspace(x=tuple(w["x"]), y=tuple(w["y"]), z=tuple(w["z"]))
