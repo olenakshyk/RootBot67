@@ -1,4 +1,5 @@
-"""Manipulator: точки дошки й запас -> база робота, перевірка зони до руху, облік запасу."""
+"""Manipulator: дошка камерою перед першим рухом, точки дошки й запас -> база робота, перевірка
+зони до руху, облік запасу."""
 
 import pytest
 import yaml
@@ -31,7 +32,12 @@ class FakePicker:
     def __init__(self, fail: bool = False) -> None:
         self.workspace = Workspace(x=(0, 800), y=(-500, 500), z=(100, 600))
         self.moves: list[tuple] = []
+        self.looks: list = []
         self.fail = fail
+
+    def locate_board(self, looks):
+        self.looks.append(looks)
+        return BOARD
 
     def move_piece(self, source, target, faction):
         if self.fail:
@@ -44,6 +50,22 @@ def manipulator(picker=None, slots=None) -> Manipulator:
     arm = MockArm(floor_z_mm=100.0)
     arm.move_pose([400, 0, 300, 180, 0, 90])
     return Manipulator(arm, MockGripper(), picker or FakePicker(), BOARD, slots)
+
+
+def test_board_is_found_by_camera_once_before_the_first_move():
+    picker = FakePicker()
+    m = Manipulator(MockArm(), MockGripper(), picker, None, board_looks=[(350, -150), (350, 150)])
+    m.move(PieceMoveTask(BoardPoint(10, 20), BoardPoint(50, 60)))
+    m.move(PieceMoveTask(BoardPoint(50, 60), BoardPoint(10, 20)))
+    assert picker.looks == [[(350, -150), (350, 150)]]
+    assert m.board == BOARD and len(picker.moves) == 2
+
+
+def test_no_board_poses_no_move():
+    m = Manipulator(MockArm(), MockGripper(), FakePicker(), None)
+    with pytest.raises(ManipulationError, match="board_looks_mm"):
+        m.move(PieceMoveTask(BoardPoint(10, 20), BoardPoint(50, 60)))
+    assert m.picker.moves == []
 
 
 def test_board_points_go_to_robot_coordinates():
@@ -104,18 +126,8 @@ def test_log_mode_does_not_move():
     m.move(PieceMoveTask(BoardPoint(10, 20), SUPPLY))  # без запасу й калібрування — лише лог
 
 
-def _cfg(tmp_path, mode, board_file=True, plane_file=True):
-    board = tmp_path / "board_to_robot.yaml"
+def _cfg(tmp_path, mode, plane_file=True, looks=True):
     plane = tmp_path / "camera_plane.yaml"
-    if board_file:
-        data = {
-            "angle_rad": 0.0,
-            "scale": 1.0,
-            "translation_mm": [300.0, 100.0],
-            "board_z_mm": 0.0,
-            "tool_length_mm": 0.0,
-        }
-        board.write_text(yaml.safe_dump({"board_to_robot": data}))
     if plane_file:
         data = {"a": [0.1, 0, 0, 0.1], "c": [0, 0], "look_z_mm": 220.0, "yaw_deg": 90.0}
         plane.write_text(yaml.safe_dump({"camera_plane": data}))
@@ -123,11 +135,17 @@ def _cfg(tmp_path, mode, board_file=True, plane_file=True):
         "robot": {
             "manipulator": mode,
             "camera_plane_file": str(plane),
+            "board_looks_mm": [[350, -150], [350, 150]] if looks else [],
             "workspace_mm": {"x": [0, 800], "y": [-500, 500], "z": [100, 600]},
         },
-        "board": {"board_to_robot_file": str(board)},
         "supply": {"slots_mm": [[0, 0], [0, 30]], "start_count": 1},
     }
+
+
+@pytest.fixture(autouse=True)
+def no_board_reference(monkeypatch):
+    """Еталона дошки в тестах немає: детектор дошки — заглушка."""
+    monkeypatch.setattr("rootbot.vision.board_detector.create_board_detector", lambda cfg: object())
 
 
 def test_create_log_mode_by_default():
@@ -140,7 +158,8 @@ def test_create_camera_mode(tmp_path):
     m = create_manipulator(
         cfg, MockArm(floor_z_mm=100.0), MockGripper(), camera=object(), model=object()
     )
-    assert m.picker is not None and m.board == BOARD
+    assert m.picker is not None and m.board is None  # дошку знайде камера перед першим рухом
+    assert m.board_looks == [(350, -150), (350, 150)]
     assert m.supply_slots == [BoardPoint(0, 0), BoardPoint(0, 30)]
     assert m.supply_filled == [True, False]
 
@@ -148,7 +167,7 @@ def test_create_camera_mode(tmp_path):
 @pytest.mark.parametrize(
     ("kwargs", "arm", "message"),
     [
-        ({"board_file": False}, MockArm(floor_z_mm=100.0), "calibrate_board_to_robot"),
+        ({"looks": False}, MockArm(floor_z_mm=100.0), "board_looks_mm"),
         ({"plane_file": False}, MockArm(floor_z_mm=100.0), "camera plane"),
         ({}, MockArm(), "floor"),
     ],

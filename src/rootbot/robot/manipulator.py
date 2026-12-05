@@ -7,11 +7,12 @@
 Режим — robot.manipulator:
 - log: лише пише задачу в лог, рука й гріппер не рухаються (симуляція, тести, рука ще не
   відкалібрована);
-- camera: захват за камерою (robot/visual_pick.py). Точки дошки -> база робота через
-  калібрування дошки (board.board_to_robot_file), запас — слоти supply.slots_mm. Перед рухом обидві
-  точки перевіряються в робочій зоні (robot.workspace_mm). Над source рука дивиться камерою,
-  знаходить там фігурку бота, бере її й ставить у target. Невдача — PickError: Orchestrator
-  повторює крок, потім кличе людину.
+- camera: захват за камерою (robot/visual_pick.py). Де дошка, рука знаходить сама: перед першим
+  перенесенням дивиться на дошку з поз robot.board_looks_mm і знаходить її за малюнком
+  (VisualPicker.locate_board); так точки дошки стають точками бази робота. Запас — слоти
+  supply.slots_mm. Перед рухом обидві точки перевіряються в робочій зоні (robot.workspace_mm). Над
+  source рука дивиться камерою, знаходить там фігурку бота, бере її й ставить у target. Невдача —
+  PickError: Orchestrator повторює крок, потім кличе людину.
 
 Запас: на старті гри заповнені перші supply.start_count слотів supply.slots_mm (за правилами 14:
 25 воїнів мінус 11 на мапі); береться з останнього заповненого слоту, кладеться в перший вільний.
@@ -62,13 +63,16 @@ class Manipulator:
         board: BoardToRobot | None = None,
         supply_slots: list[BoardPoint] | None = None,
         supply_count: int | None = None,
+        board_looks: list[tuple[float, float]] | None = None,
     ) -> None:
-        """picker і board — None: режим log (лише лог). supply_count — скільки перших слотів
-        заповнено на старті (None — усі)."""
+        """picker — None: режим log (лише лог). board — None: знайти дошку камерою з поз board_looks
+        (x, y бази) перед першим перенесенням. supply_count — скільки перших слотів заповнено на
+        старті (None — усі)."""
         self.arm = arm
         self.gripper = gripper
         self.picker = picker
         self.board = board
+        self.board_looks = list(board_looks or [])
         self.supply_slots = list(supply_slots or [])
         n = len(self.supply_slots) if supply_count is None else supply_count
         if not 0 <= n <= len(self.supply_slots):
@@ -76,9 +80,11 @@ class Manipulator:
         self.supply_filled = [i < n for i in range(len(self.supply_slots))]
 
     def move(self, task: PieceMoveTask) -> None:
-        if self.picker is None or self.board is None:
+        if self.picker is None:
             log.info(f"Manipulator: {task.source} -> {task.target} (motion not implemented)")
             return
+        if self.board is None:
+            self.locate_board()
         take = self._supply_slot(take=True) if task.source == SUPPLY else None
         put = self._supply_slot(take=False) if task.target == SUPPLY else None
         source = self._xy(task.source, take)
@@ -91,6 +97,14 @@ class Manipulator:
         if put is not None:
             self.supply_filled[put] = True
         log.info(f"Manipulator: {message}")
+
+    def locate_board(self) -> BoardToRobot:
+        """Знайти дошку камерою з поз board_looks; PickError, якщо дошку видно на замало кадрах."""
+        if not self.board_looks:
+            raise ManipulationError("robot.board_looks_mm is empty: no poses to find the board")
+        self.board = self.picker.locate_board(self.board_looks)
+        log.info(f"board found by camera, max error {self.board.max_residual_mm:.1f} mm")
+        return self.board
 
     def _supply_slot(self, take: bool) -> int:
         """Індекс слоту запасу: взяти — останній заповнений, покласти — перший вільний."""
@@ -123,32 +137,33 @@ def create_manipulator(
     cfg: dict, arm: Arm, gripper: Gripper, camera=None, model=None
 ) -> Manipulator:
     """Manipulator за config: robot.manipulator (log | camera). Для camera потрібні камера, модель
-    фігурок, калібрування дошки й камери та robot.floor_z_mm, інакше FatalError одразу на старті."""
+    фігурок, калібрування камери (robot.camera_plane_file), пози огляду дошки (robot.board_looks_mm)
+    і robot.floor_z_mm, інакше FatalError одразу на старті."""
     mode = cfg["robot"].get("manipulator", "log")
     if mode not in MODES:
         raise FatalError(f"robot.manipulator: unknown mode {mode!r}, expected one of {MODES}")
     if mode == "log":
         return Manipulator(arm, gripper)
 
-    from rootbot.robot import transforms
     from rootbot.robot.visual_pick import PickError, PickSettings, VisualPicker, load_plane
     from rootbot.robot.workspace import create_workspace
+    from rootbot.vision.board_detector import create_board_detector
 
     if camera is None or model is None:
         raise FatalError("robot.manipulator: camera needs the camera and the piece model")
-    board_file = ROOT / cfg["board"]["board_to_robot_file"]
-    if not board_file.exists():
-        raise FatalError(f"{board_file} not found: run scripts/calibrate_board_to_robot.py first")
     plane = load_plane(ROOT / cfg["robot"]["camera_plane_file"])
     if plane is None:
         raise FatalError("camera plane not calibrated: run calibrate_camera in jog_phone.py first")
+    looks = [tuple(xy) for xy in cfg["robot"].get("board_looks_mm") or []]
+    if not looks:
+        raise FatalError("robot.board_looks_mm is empty: set the poses to find the board from")
     try:
         picker = VisualPicker(
             arm,
             gripper,
             camera,
             model,
-            None,
+            create_board_detector(cfg),
             create_workspace(cfg),
             PickSettings.from_cfg(cfg),
             plane=plane,
@@ -161,5 +176,5 @@ def create_manipulator(
     if slots and count is not None and not 0 <= count <= len(slots):
         raise FatalError(f"supply.start_count {count} does not fit {len(slots)} supply.slots_mm")
     return Manipulator(
-        arm, gripper, picker, transforms.load(board_file), slots, count if slots else None
+        arm, gripper, picker, None, slots, count if slots else None, board_looks=looks
     )
