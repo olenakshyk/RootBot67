@@ -64,6 +64,15 @@ def test_supply_takes_the_last_filled_slot_and_returns_to_the_first_free():
     assert m.supply_filled == [True, True, False]
 
 
+def test_only_the_first_start_count_slots_are_filled():
+    m = Manipulator(
+        MockArm(), MockGripper(), FakePicker(), BOARD, [BoardPoint(0, y) for y in (0, 30, 60)], 2
+    )
+    assert m.supply_filled == [True, True, False]
+    with pytest.raises(ValueError, match="does not fit"):
+        Manipulator(MockArm(), MockGripper(), None, None, [BoardPoint(0, 0)], 2)
+
+
 def test_failed_pick_does_not_change_the_supply():
     m = manipulator(FakePicker(fail=True), slots=[BoardPoint(0, 0)])
     with pytest.raises(PickError):
@@ -117,7 +126,7 @@ def _cfg(tmp_path, mode, board_file=True, plane_file=True):
             "workspace_mm": {"x": [0, 800], "y": [-500, 500], "z": [100, 600]},
         },
         "board": {"board_to_robot_file": str(board)},
-        "supply": {"slots_mm": [[0, 0], [0, 30]]},
+        "supply": {"slots_mm": [[0, 0], [0, 30]], "start_count": 1},
     }
 
 
@@ -133,6 +142,7 @@ def test_create_camera_mode(tmp_path):
     )
     assert m.picker is not None and m.board == BOARD
     assert m.supply_slots == [BoardPoint(0, 0), BoardPoint(0, 30)]
+    assert m.supply_filled == [True, False]
 
 
 @pytest.mark.parametrize(
@@ -147,6 +157,15 @@ def test_create_camera_mode_needs_calibration(tmp_path, kwargs, arm, message):
     cfg = _cfg(tmp_path, "camera", **kwargs)
     with pytest.raises(FatalError, match=message):
         create_manipulator(cfg, arm, MockGripper(), camera=object(), model=object())
+
+
+def test_create_camera_mode_without_measured_supply(tmp_path):
+    cfg = _cfg(tmp_path, "camera")
+    cfg["supply"] = {"slots_mm": [], "start_count": 14}
+    m = create_manipulator(
+        cfg, MockArm(floor_z_mm=100.0), MockGripper(), camera=object(), model=object()
+    )
+    assert m.supply_slots == []
 
 
 def test_unknown_mode(tmp_path):
