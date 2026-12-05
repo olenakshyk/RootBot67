@@ -33,13 +33,12 @@ def test_outside_the_arm_may_come_back_or_move_sideways():
     assert "z 627" in WS.refusal(high, [540, -124, 627])  # further up
 
 
-def test_floor_raises_the_bottom_of_the_zone():
+def test_floor_is_not_part_of_the_zone():
+    """Підлогу перевіряє рука (arm.check_floor), зона - лише robot.workspace_mm."""
     cfg = {
         "robot": {
             "workspace_mm": {"x": [100, 700], "y": [-450, 450], "z": [-20, 400]},
             "floor_z_mm": 31.5,
         }
     }
-    ws = create_workspace(cfg)
-    assert ws.z == (31.5, 400)
-    assert "z 31 mm is outside" in ws.refusal([300, 0, 35], [300, 0, 31])
+    assert create_workspace(cfg).z == (-20, 400)
