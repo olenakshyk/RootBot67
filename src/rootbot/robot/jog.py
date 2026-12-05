@@ -22,7 +22,12 @@ from rootbot.robot.workspace import Workspace
 
 log = logging.getLogger(__name__)
 
-STEPS = {"1": (1.0, 1.0), "2": (5.0, 5.0), "3": (20.0, 15.0)}  # клавіша -> (мм, градуси)
+STEPS = {
+    "1": (1.0, 1.0),
+    "2": (5.0, 5.0),
+    "3": (20.0, 15.0),
+    "4": (50.0, 30.0),
+}  # клавіша -> (мм, °)
 MOVES = {  # клавіша -> (індекс у позі x, y, z, roll, pitch, yaw; знак)
     "w": (0, +1),
     "s": (0, -1),
@@ -35,7 +40,7 @@ MOVES = {  # клавіша -> (індекс у позі x, y, z, roll, pitch, y
 }
 HELP = """\
   w / s   +X / -X        a / d   +Y / -Y        r / f   up / down (Z)
-  q / e   rotate yaw -/+ (around Z)             1 / 2 / 3   step 1 / 5 / 20 mm (1 / 5 / 15 deg)
+  q / e   rotate yaw -/+ (around Z)             1 / 2 / 3 / 4   step 1 / 5 / 20 / 50 mm
   o / c   gripper open / close                  g   gripper to a value 0.0..1.0
   v       tool straight down (roll 180, pitch 0), asks first
   p       save this point (asks a name)         space   print pose
@@ -98,6 +103,19 @@ class JogSession:
         self.arm.move_pose(target, self.speed_mm_s)
         return self.status()
 
+    def go_above(self, x: float, y: float, clearance_mm: float) -> str:
+        """Над точкою x, y на безпечній висоті: спершу вгору (якщо нижче), далі лише по x, y.
+        Безпечна висота - підлога + clearance_mm (без підлоги - поточна висота, лише не нижче).
+        Орієнтація інструмента та сама."""
+        pose = self.arm.tcp_pose()
+        floor = getattr(self.arm, "floor_z_mm", None)
+        safe_z = max(pose[2], floor + clearance_mm) if floor is not None else pose[2]
+        if safe_z > pose[2]:
+            up = self.move_to([*pose[:2], safe_z, *pose[3:]])
+            if up.startswith("refused"):
+                return up
+        return self.move_to([x, y, safe_z, *pose[3:]])
+
     def tool_down_target(self) -> list[float]:
         x, y, z, _, _, yaw = self.arm.tcp_pose()
         return [x, y, z, 180.0, 0.0, yaw]
@@ -105,10 +123,16 @@ class JogSession:
     def gripper_to(self, value: float) -> str:
         return f"gripper {self.gripper.set_position(value):.3f}"
 
+    def load_points(self) -> dict:
+        if not self.points_file.exists():
+            return {}
+        return yaml.safe_load(self.points_file.read_text(encoding="utf-8")) or {}
+
+    def point_names(self) -> list[str]:
+        return list(self.load_points())
+
     def save_point(self, name: str) -> str:
-        points = {}
-        if self.points_file.exists():
-            points = yaml.safe_load(self.points_file.read_text(encoding="utf-8")) or {}
+        points = self.load_points()
         points[name] = {
             "tcp_pose": [round(v, 2) for v in self.arm.tcp_pose()],
             "joints": [round(v, 2) for v in self.arm.joints()],

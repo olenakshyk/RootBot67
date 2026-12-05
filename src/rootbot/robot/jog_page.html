@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>RootBot arm</title>
+<style>
+  :root { --bg: #f4f2ee; --card: #fff; --ink: #1d1d1b; --muted: #6b6a66; --line: #dedbd4;
+          --accent: #2f6f4f; --stop: #c62828; --warn: #b26a00; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body { margin: 0; font: 16px/1.35 system-ui, -apple-system, "Segoe UI", sans-serif;
+         background: var(--bg); color: var(--ink); touch-action: manipulation; }
+  header { position: sticky; top: 0; z-index: 2; background: var(--bg); padding: 10px 12px 8px;
+           border-bottom: 1px solid var(--line); }
+  #stop { width: 100%; height: 64px; border: 0; border-radius: 14px; background: var(--stop);
+          color: #fff; font-size: 26px; font-weight: 800; letter-spacing: 2px; }
+  #stop:active { filter: brightness(0.85); }
+  #resume { display: none; width: 100%; margin-top: 8px; height: 48px; border-radius: 12px;
+            border: 2px solid var(--accent); background: #fff; color: var(--accent);
+            font-size: 18px; font-weight: 700; }
+  #msg { margin-top: 8px; font-size: 14px; color: var(--muted); min-height: 1.3em;
+         overflow-wrap: anywhere; }
+  #msg.err { color: var(--stop); font-weight: 600; }
+  main { padding: 10px 12px 40px; display: grid; gap: 12px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 12px; }
+  .card h2 { margin: 0 0 8px; font-size: 13px; text-transform: uppercase; letter-spacing: 1px;
+             color: var(--muted); font-weight: 600; }
+  .pose { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; text-align: center; }
+  .pose b { display: block; font-size: 22px; font-variant-numeric: tabular-nums; }
+  .pose span { font-size: 12px; color: var(--muted); }
+  #outside { display: none; margin-top: 8px; color: var(--warn); font-size: 14px; font-weight: 600; }
+  .seg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+  .seg button { height: 44px; border-radius: 10px; border: 1px solid var(--line); background: #fff;
+                font-size: 16px; color: var(--ink); }
+  .seg button.on { background: var(--accent); color: #fff; border-color: var(--accent); font-weight: 700; }
+  .pad { display: grid; grid-template-columns: 1fr 1fr 1fr 12px 1fr; gap: 8px; }
+  .pad button, .row button { height: 64px; border-radius: 12px; border: 1px solid var(--line);
+                             background: #fff; font-size: 18px; font-weight: 700; color: var(--ink); }
+  .pad button:active, .row button:active, .seg button:active { background: #e8efe9; }
+  .pad .z { background: #eef3f7; }
+  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .row.three { grid-template-columns: 1fr 1fr 1fr; }
+  input[type=range] { width: 100%; height: 36px; }
+  input[type=text] { width: 100%; height: 48px; border-radius: 10px; border: 1px solid var(--line);
+                     padding: 0 12px; font-size: 17px; }
+  .hint { font-size: 13px; color: var(--muted); margin: 6px 0 0; }
+  #points { margin: 8px 0 0; padding-left: 18px; font-size: 14px; color: var(--muted); }
+  #down.armed, #free.armed, #tgo.armed { background: var(--warn); color: #fff; border-color: var(--warn); }
+  body.free #free { background: var(--warn); color: #fff; }
+  body.free #lock { background: var(--accent); color: #fff; border-color: var(--accent); }
+  body.busy .pad button, body.busy .row button { opacity: 0.5; }
+</style>
+</head>
+<body>
+<header>
+  <button id="stop">STOP</button>
+  <button id="resume">Resume (arm ready again)</button>
+  <div id="msg">connecting...</div>
+</header>
+<main>
+  <section class="card">
+    <h2>Tool position (robot base)</h2>
+    <div class="pose">
+      <div><b id="px">-</b><span>X mm</span></div>
+      <div><b id="py">-</b><span>Y mm</span></div>
+      <div><b id="pz">-</b><span>Z mm</span></div>
+      <div><b id="pyaw">-</b><span>yaw °</span></div>
+    </div>
+    <div id="floor" class="hint"></div>
+    <div id="outside">Outside the workspace: only moves back toward it are allowed.</div>
+  </section>
+
+  <section class="card" id="tcard" style="display:none">
+    <h2>Targets</h2>
+    <div id="tlist"></div>
+    <p class="hint">Go: rises to 5 cm above the floor, moves over, stops above the target. Tap twice.</p>
+  </section>
+
+  <section class="card">
+    <h2>Step</h2>
+    <div class="seg" id="steps" style="grid-template-columns: repeat(4, 1fr)">
+      <button data-step="1">1 mm</button><button data-step="2">5 mm</button><button data-step="3">20 mm</button><button data-step="4">50 mm</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Move</h2>
+    <div class="pad">
+      <span></span><button data-move="w">+X</button><span></span><span></span><button class="z" data-move="r">Up</button>
+      <button data-move="a">+Y</button><span></span><button data-move="d">−Y</button><span></span><span></span>
+      <span></span><button data-move="s">−X</button><span></span><span></span><button class="z" data-move="f">Down</button>
+    </div>
+    <div class="row" style="margin-top:8px">
+      <button data-move="q">⟲ yaw −</button><button data-move="e">yaw + ⟳</button>
+    </div>
+    <div class="row" style="margin-top:8px">
+      <button id="safe" class="z">⇧ Safe height</button><span></span>
+    </div>
+    <p class="hint">One tap = one step. Taps while the arm moves are ignored. Safe height: straight up to 5 cm above the floor.</p>
+  </section>
+
+  <section class="card">
+    <h2>Gripper <span id="gpos"></span></h2>
+    <div class="row">
+      <button data-grip="1">Open</button><button data-grip="0">Close</button>
+    </div>
+    <input type="range" id="gval" min="0" max="1" step="0.01" value="0.5">
+    <div class="row"><button id="gset">Set <span id="gshow">0.50</span></button><span></span></div>
+  </section>
+
+  <section class="card">
+    <h2>Move by hand (freedrive)</h2>
+    <div class="row">
+      <button id="free">Free the arm</button><button id="lock">Lock</button>
+    </div>
+    <p class="hint">Hold the arm with both hands first: it goes soft. Tap twice to free it.
+      Guide it where you want, keep holding, then tap Lock.</p>
+  </section>
+
+  <section class="card">
+    <h2>Tool straight down</h2>
+    <div class="row"><button id="down">Point tool down</button><span></span></div>
+    <p class="hint">The wrist turns in place. Tap twice to confirm; check nothing is next to it.</p>
+  </section>
+
+  <section class="card">
+    <h2>Save this point</h2>
+    <input type="text" id="pname" placeholder="e.g. corner_1" autocapitalize="off" autocomplete="off">
+    <div class="row" style="margin-top:8px"><button id="psave">Save</button><span></span></div>
+    <ol id="points"></ol>
+  </section>
+</main>
+<script>
+let shownTargets = "";
+const K = new URLSearchParams(location.search).get("k") || "";
+const $ = (id) => document.getElementById(id);
+const msg = $("msg");
+
+function show(s) {
+  if (!s) return;
+  const [x, y, z, , , yaw] = s.pose;
+  $("px").textContent = x.toFixed(1); $("py").textContent = y.toFixed(1);
+  $("pz").textContent = z.toFixed(1); $("pyaw").textContent = yaw.toFixed(1);
+  $("outside").style.display = s.outside ? "block" : "none";
+  $("floor").textContent = (s.floor == null ? "Floor: not set yet (set after calibration)"
+                                            : `Floor: Z ≥ ${s.floor.toFixed(1)} mm, never lower`)
+    + (s.guard ? `. Below Z ${s.guard[0]} the gripper closes only to ${s.guard[1]}` : "");
+  $("resume").style.display = s.stopped ? "block" : "none";
+  document.body.classList.toggle("busy", s.busy);
+  document.body.classList.toggle("free", s.freedrive);
+  $("tcard").style.display = s.targets.length ? "block" : "none";
+  const sig = JSON.stringify(s.targets);
+  if (sig !== shownTargets) {
+    shownTargets = sig;
+    $("tlist").innerHTML = s.targets.map((t, i) =>
+      `<div class="row" style="margin-bottom:8px;align-items:center"><div style="font-weight:600">${t.label.replace(/[<&]/g, "")}</div>` +
+      `<button class="tgo" data-i="${i}">Go</button></div>`).join("");
+    document.querySelectorAll(".tgo").forEach(b => b.onclick = () => goTap(b));
+  }
+  const stepKey = {1: "1", 5: "2", 20: "3", 50: "4"}[s.step_mm];
+  document.querySelectorAll("#steps button").forEach(b => b.classList.toggle("on", b.dataset.step === stepKey));
+  $("gpos").textContent = s.gripper == null ? "" : `(${s.gripper.toFixed(2)})`;
+  $("points").innerHTML = s.points.map(p => `<li>${p.replace(/[<&]/g, "")}</li>`).join("");
+  if (s.message) { msg.textContent = s.message; msg.className = s.message.startsWith("error") || s.stopped ? "err" : ""; }
+}
+
+async function call(path, body, method = "POST") {
+  try {
+    const r = await fetch(`/api/${path}?k=${encodeURIComponent(K)}`, {
+      method, headers: {"Content-Type": "application/json"}, body: body ? JSON.stringify(body) : undefined });
+    const data = await r.json();
+    if (!r.ok) { msg.textContent = data.detail || `error ${r.status}`; msg.className = "err"; return null; }
+    show(data); return data;
+  } catch (e) { msg.textContent = "no connection to the laptop"; msg.className = "err"; return null; }
+}
+
+$("stop").onclick = () => call("stop");
+$("safe").onclick = () => call("safe_height");
+$("resume").onclick = () => call("resume");
+document.querySelectorAll("[data-move]").forEach(b => b.onclick = () => call("move", {key: b.dataset.move}));
+document.querySelectorAll("[data-step]").forEach(b => b.onclick = () => call("step", {key: b.dataset.step}));
+document.querySelectorAll("[data-grip]").forEach(b => b.onclick = () => call("gripper", {value: Number(b.dataset.grip)}));
+$("gval").oninput = () => $("gshow").textContent = Number($("gval").value).toFixed(2);
+$("gset").onclick = () => call("gripper", {value: Number($("gval").value)});
+let armed = null;
+$("down").onclick = () => {
+  if (!armed) {
+    $("down").classList.add("armed"); $("down").textContent = "Tap again to turn";
+    armed = setTimeout(() => { armed = null; $("down").classList.remove("armed"); $("down").textContent = "Point tool down"; }, 3000);
+    return;
+  }
+  clearTimeout(armed); armed = null; $("down").classList.remove("armed"); $("down").textContent = "Point tool down";
+  call("tool_down");
+};
+let freeArmed = null;
+$("free").onclick = () => {
+  if (!freeArmed) {
+    $("free").classList.add("armed"); $("free").textContent = "Holding it? Tap again";
+    freeArmed = setTimeout(() => { freeArmed = null; $("free").classList.remove("armed"); $("free").textContent = "Free the arm"; }, 3000);
+    return;
+  }
+  clearTimeout(freeArmed); freeArmed = null; $("free").classList.remove("armed"); $("free").textContent = "Free the arm";
+  call("freedrive", {value: 1});
+};
+let goArmed = null;
+function goTap(b) {
+  if (goArmed !== b) {
+    document.querySelectorAll(".tgo").forEach(x => { x.style.background = ""; x.textContent = "Go"; });
+    goArmed = b; b.style.background = "#b26a00"; b.textContent = "Again";
+    setTimeout(() => { if (goArmed === b) { goArmed = null; b.style.background = ""; b.textContent = "Go"; } }, 3000);
+    return;
+  }
+  goArmed = null; b.style.background = ""; b.textContent = "Go";
+  call("go_target", {value: Number(b.dataset.i)});
+}
+$("lock").onclick = () => call("freedrive", {value: 0});
+$("psave").onclick = () => { const n = $("pname").value.trim(); if (n) call("save", {name: n}).then(d => { if (d) $("pname").value = ""; }); };
+setInterval(() => call("state", null, "GET"), 1000);
+call("state", null, "GET");
+</script>
+</body>
+</html>
