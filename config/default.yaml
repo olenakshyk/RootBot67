@@ -12,7 +12,7 @@ robot:
   debug_speed_mm_s: 50       # TCP speed when testing new motion code
   acc_mm_s2: 500
   home_pose_mm: [300, 0, 300, 180, 0, 0]   # x, y, z, roll, pitch, yaw (deg) - TBD
-  # Heights relative to table surface (table_z comes from calibration)
+  # Heights relative to table surface (table_z: the board plane, from the board pose of each scan)
   heights_mm:
     safe: 80
     approach: 20
@@ -29,7 +29,8 @@ camera:
   folder: data/samples       # where to read frames from if source: folder
   index: 0
   resolution: [1920, 1080]
-  intrinsics_file: config/calibration/camera.yaml
+  intrinsics_file: config/calibration/camera.yaml   # camera_matrix, dist_coeffs, image_size_px
+  mount_file: config/calibration/camera_mount.yaml  # camera_in_arm: camera in the flange frame (ADR 0008)
   # Scan poses (x, y, z, roll, pitch, yaw; mm, deg; robot base frame) from which the whole board is seen - TBD
   scan_poses: []
   max_rechecks: 4            # how many times the detector may ask to look again before it must answer
@@ -37,7 +38,7 @@ camera:
 board:
   map_file: config/maps/autumn.yaml
   # No markers: keypoints of each frame are matched against a top-down reference image of the
-  # empty board (made once by scripts/make_board_reference.py, not committed).
+  # empty board (made once by scripts/make_board_reference.py, committed).
   reference_image: data/reference/board_autumn.png
   # Outer board size in mm [long side, short side], measured once. Origin: top-left board corner
   # with the ROOT logo top-right; X along the long side, Y down (towards the score track).
@@ -53,7 +54,6 @@ board:
   piece_spacing_mm: 30       # min distance between piece centers when placing (piece + gripper fingers) - TBD
   max_shift_mm: 3            # board pose changed more than this since the last scan -> tell the operator
   warp_px_per_mm: 2
-  board_to_robot_file: config/calibration/board_to_robot.yaml
 
 vision:
   piece_model:               # vision/piece_detector_model.py; created once at startup
@@ -80,6 +80,10 @@ vision:
   clearing_margin: 0.04      # a clearing as a scan target: its circle widened by this share of the radius
   mask_mm_per_px: 2          # resolution of the board masks for coverage
   merge_mm: 15               # the same piece on several frames: base points closer than this are one piece
+  board_pose:                # vision/board_pose.py: where the board is in the robot base frame, every scan
+    # no camera.intrinsics_file or camera.mount_file -> the board pose is unknown
+    max_reprojection_px: 3   # found pose misses the frame points by more on average -> frame skipped
+    max_spread_mm: 5         # a frame whose board corners are farther than this from the median is dropped
 
 supply:
   # Slots of the bot's warrior tray, board frame (mm) - TBD after tray is printed

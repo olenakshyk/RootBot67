@@ -24,7 +24,7 @@ import cv2
 import yaml
 
 from rootbot.robot.arm import Arm
-from rootbot.vision.camera import Camera, Frame
+from rootbot.vision.camera import Camera, ScanFrame
 from rootbot.vision.observation import RecheckRequest
 
 log = logging.getLogger(__name__)
@@ -44,28 +44,33 @@ class Scanner:
         self.frames_dir = frames_dir  # куди зберігати кадри (debug); None — не зберігати
         self._scans = 0  # скільки оглядів зроблено за запуск
 
-    def scan(self, request: RecheckRequest | None = None) -> list[Frame]:
+    def scan(self, request: RecheckRequest | None = None) -> list[ScanFrame]:
         """Огляд усієї дошки згори або перегляд того, що просить детектор."""
         if request is None:
             log.info("scan: board")
-            frames = [self.camera.capture() for _ in self.scan_poses or [[]]]
+            frames = [self._shot() for _ in self.scan_poses or [[]]]
         else:
             reasons = ", ".join(r.value for r in request.reasons)
             log.info(f"scan: clearings {request.clearings} ({reasons})")
-            frames = [self.camera.capture() for _ in request.clearings]
+            frames = [self._shot() for _ in request.clearings]
         self._scans += 1
         if self.frames_dir is not None:
             self._save(frames, request)
         return frames
 
-    def _save(self, frames: list[Frame], request: RecheckRequest | None) -> None:
+    def _shot(self) -> ScanFrame:
+        """Кадр з поточного місця. Поза руки поки невідома: її віддаватиме рука разом з рухом
+        по позах огляду (#69), до того — None, і позу дошки Detector не рахує."""
+        return ScanFrame(self.camera.capture(), arm_pose_in_base=None)
+
+    def _save(self, frames: list[ScanFrame], request: RecheckRequest | None) -> None:
         """Кадри огляду + опис (debug)."""
         assert self.frames_dir is not None
         self.frames_dir.mkdir(parents=True, exist_ok=True)
         name = f"scan_{self._scans:03d}"
         for i, frame in enumerate(frames):
             path = self.frames_dir / f"{name}_frame_{i}.jpg"
-            cv2.imwrite(str(path), frame, [cv2.IMWRITE_JPEG_QUALITY, 95])
+            cv2.imwrite(str(path), frame.image, [cv2.IMWRITE_JPEG_QUALITY, 95])
         meta = {
             "reasons": ["board"] if request is None else [r.value for r in request.reasons],
             "clearings": [] if request is None else [int(c) for c in request.clearings],
