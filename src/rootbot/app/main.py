@@ -10,7 +10,9 @@ python -m rootbot.app.main
 3. передає їх Orchestrator і запускає його;
 4. помилки створення: TemporaryError -> повтор (startup.retries),
    FatalError -> зупинка з повідомленням;
-5. при будь-якому завершенні (кінець, помилка, Ctrl+C) рука йде в home, а гріппер
+5. завершення (docs/hardware-and-safety.md -> Безпечне завершення): кінець гри - рука
+   вгору й у home; Ctrl+C чи помилка - рука зупиняється на місці (stop) і нікуди не їде,
+   далі її відводить людина (freedrive / Studio). Гріппер при будь-якому завершенні
    відкривається (відпускає фігурку, якщо тримав) і від'єднується.
 
 Аргумент: --config <config>
@@ -27,7 +29,7 @@ import time
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
-from typing import TypeVar
+from typing import Literal, TypeVar
 
 from rootbot.app.move_planner import create_move_planner
 from rootbot.app.operator_ui import OperatorServer, create_operator_server
@@ -90,6 +92,7 @@ def main(argv: list[str] | None = None) -> int:
     log.info(f"start, log: {log_file}")
 
     arm = camera = gripper = server = None
+    finished = False  # гра дійшла до кінця: лише тоді рука їде в home
     try:
         camera = create_with_retry("camera", lambda: create_camera(cfg), cfg)
         arm = create_with_retry("arm", lambda: create_arm(cfg), cfg)
@@ -120,6 +123,7 @@ def main(argv: list[str] | None = None) -> int:
             server=server,
             cfg=cfg,
         ).run()
+        finished = True
         return 0
     except FatalError as e:
         log.error(f"===ERROR===\n{e}")
@@ -129,7 +133,7 @@ def main(argv: list[str] | None = None) -> int:
         return 130
     finally:
         if arm is not None:
-            home_or_report(arm, server)
+            arm_or_report(arm, "home" if finished else "stop", server)
         if gripper is not None:
             release_or_report(gripper, server)
         log.info("===END===")
@@ -142,14 +146,15 @@ def create_connected_gripper(cfg: dict) -> Gripper:
     return gripper
 
 
-def home_or_report(arm: Arm, server: OperatorServer | None) -> None:
-    """Рука в home наприкінці; збій руки лише в лозі й у статусі, код виходу не змінюється."""
+def arm_or_report(arm: Arm, action: Literal["home", "stop"], server: OperatorServer | None) -> None:
+    """Остання дія руки (home або stop); збій руки лише в лозі й у статусі, код виходу не
+    змінюється."""
     try:
-        arm.home()
+        getattr(arm, action)()
     except Exception as e:
-        log.exception("arm home failed")
+        log.exception(f"arm {action} failed")
         if server is not None:
-            server.set_status(error=f"arm home failed: {e}")
+            server.set_status(error=f"arm {action} failed: {e}")
 
 
 def release_or_report(gripper: Gripper, server: OperatorServer | None) -> None:

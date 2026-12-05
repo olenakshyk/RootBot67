@@ -1,5 +1,7 @@
-"""XArm з фейковим XArmAPI: справжня рука й SDK не потрібні."""
+"""XArm з фейковим XArmAPI: справжня рука й SDK не потрібні. Безпечне завершення (stop, lift,
+home спершу піднімає руку) - і для XArm, і для MockArm."""
 
+import logging
 import sys
 
 import pytest
@@ -18,8 +20,11 @@ class FakeAPI:
         self.fail = set(fail)  # назви команд, що повертають ненульовий код
         self.calls = []
         self.angles = list(START)
+        self.pose = [431.2, 23.3, 201.9, -176.1, 18.2, -83.2]
         self.connected = True
         self.disconnected = False
+        self.state = 2  # як у справжнього SDK: значення з потоку звітів
+        self.cmd_num = 0
 
     def _code(self, name):
         return 1 if name in self.fail else 0
@@ -48,7 +53,14 @@ class FakeAPI:
         return 0
 
     def get_position(self, is_radian):
-        return self._code("get_position"), [431.2, 23.3, 701.9, -176.1, 18.2, -83.2]
+        return self._code("get_position"), list(self.pose)
+
+    def set_position(self, x, y, z, roll, pitch, yaw, speed, mvacc, wait, is_radian):
+        self.calls.append(("set_position", [x, y, z, roll, pitch, yaw], speed, wait))
+        if "set_position" in self.fail:
+            return 1
+        self.pose = [x, y, z, roll, pitch, yaw]
+        return 0
 
     def get_inverse_kinematics(self, pose, input_is_radian, return_is_radian):
         if "get_inverse_kinematics" in self.fail:
@@ -59,8 +71,20 @@ class FakeAPI:
         self.disconnected = True
 
 
+@pytest.fixture(autouse=True)
+def fast_wait(monkeypatch):
+    """_wait_motion без справжніх пауз."""
+    monkeypatch.setattr(arm_module, "POLL_S", 0)
+    monkeypatch.setattr(arm_module, "START_GRACE_S", 0)
+
+
 def xarm(api, **kw):
-    return XArm(api, speed_deg_s=20, acc_deg_s2=200, **kw)
+    lift = dict(lift_mm=50, lift_speed_mm_s=30, lift_acc_mm_s2=500, max_z_mm=400)
+    return XArm(api, speed_deg_s=20, acc_deg_s2=200, home_speed_deg_s=10, **(lift | kw))
+
+
+def motions(api):
+    return [c for c in api.calls if c[0] in ("set_servo_angle", "set_position", "set_state")]
 
 
 def test_enables_motion_in_position_mode():
@@ -85,8 +109,89 @@ def test_move_joints_waits_with_default_or_given_speed():
     arm.move_joints(target)
     arm.move_joints(START, speed_deg_s=10)
     moves = [c for c in api.calls if c[0] == "set_servo_angle"]
-    assert moves == [("set_servo_angle", target, 20, True), ("set_servo_angle", START, 10, True)]
+    assert moves == [("set_servo_angle", target, 20, False), ("set_servo_angle", START, 10, False)]
     assert arm.joints() == START
+
+
+class MovingAPI(FakeAPI):
+    """state, cmd_num: значення, які SDK покаже на наступних опитуваннях (останнє лишається)."""
+
+    def __init__(self, states, cmd_nums=(0,), **kw):
+        super().__init__(**kw)
+        self._states, self._cmd_nums = list(states), list(cmd_nums)
+        self.polls = 0
+
+    @property
+    def state(self):
+        self.polls += 1
+        return self._states.pop(0) if len(self._states) > 1 else self._states[0]
+
+    @state.setter
+    def state(self, value):
+        pass
+
+    @property
+    def cmd_num(self):
+        return self._cmd_nums.pop(0) if len(self._cmd_nums) > 1 else self._cmd_nums[0]
+
+    @cmd_num.setter
+    def cmd_num(self, value):
+        pass
+
+
+def test_move_waits_while_the_arm_moves():
+    # опитування 1: ще не рушила, але команда в черзі; 2-4: рухається; 5: стала, черга порожня
+    api = MovingAPI([2, 1, 1, 1, 2], cmd_nums=[1, 0])
+    xarm(api).move_joints([0.0] * 7)
+    assert api.polls == 5
+
+
+def test_ctrl_c_during_move_reaches_the_caller(monkeypatch):
+    """SDK з wait=True ковтав Ctrl+C; наш цикл його пропускає, щоб викликач зробив stop()."""
+    api = MovingAPI([1])
+    arm = xarm(api)
+
+    def ctrl_c(_):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(arm_module.time, "sleep", ctrl_c)
+    with pytest.raises(KeyboardInterrupt):
+        arm.move_joints([0.0] * 7)
+
+
+@pytest.mark.parametrize(
+    "api, match, timeout",
+    [
+        (MovingAPI([1, 4]), "move_joints: the arm stopped \\(state 4\\)", 120),
+        (MovingAPI([1] + [5] * 20), "stopped \\(state 5\\)", 120),
+        (MovingAPI([1]), "not finished", 0),
+    ],
+)
+def test_move_ends_with_error_when_the_arm_stops_or_hangs(monkeypatch, api, match, timeout):
+    arm = xarm(api)
+    monkeypatch.setattr(arm_module, "MOVE_TIMEOUT_S", timeout)
+    with pytest.raises(ArmError, match=match):
+        arm.move_joints([0.0] * 7)
+
+
+def test_controller_error_during_move():
+    api = MovingAPI([1])
+    arm = xarm(api)
+    api.error_code = 31
+    with pytest.raises(ArmError, match="controller error 31"):
+        arm.move_joints([0.0] * 7)
+
+
+def test_short_move_without_moving_state_ends_after_grace():
+    api = MovingAPI([2])
+    xarm(api).move_joints([0.0] * 7)
+    assert api.polls == 1
+
+
+def test_lift_waits_in_own_loop_too():
+    api = MovingAPI([1, 1, 2])
+    xarm(api).lift()
+    assert api.polls == 3
 
 
 def test_failed_move_is_error_with_controller_code():
@@ -112,6 +217,77 @@ def test_home_to_taught_pose():
     assert api.angles == [1.0] * 7
 
 
+def test_home_lifts_first_then_moves_slowly():
+    api = FakeAPI()
+    arm = xarm(api, home_joints=[1.0] * 7)
+    api.calls.clear()
+    arm.home()
+    up = [431.2, 23.3, 251.9, -176.1, 18.2, -83.2]
+    assert motions(api) == [
+        ("set_position", up, 30, False),
+        ("set_servo_angle", [1.0] * 7, 10, False),
+    ]
+
+
+def test_home_without_taught_pose_still_lifts():
+    api = FakeAPI()
+    arm = xarm(api)
+    api.calls.clear()
+    arm.home()
+    assert [c[0] for c in motions(api)] == ["set_position"]
+
+
+def test_lift_goes_straight_up_keeping_x_y_and_orientation():
+    api = FakeAPI()
+    xarm(api).lift()
+    assert api.pose == [431.2, 23.3, 251.9, -176.1, 18.2, -83.2]
+
+
+def test_lift_is_capped_at_workspace_top():
+    api = FakeAPI()
+    api.pose[2] = 380.0
+    xarm(api).lift()
+    assert api.pose[2] == 400
+
+
+def test_no_lift_at_workspace_top():
+    api = FakeAPI()
+    api.pose[2] = 400.0
+    arm = xarm(api)
+    api.calls.clear()
+    arm.lift()
+    assert motions(api) == []
+
+
+def test_failed_lift_is_error():
+    with pytest.raises(ArmError, match="set_position failed"):
+        xarm(FakeAPI(fail={"set_position"})).lift()
+
+
+def test_stop_only_stops_the_motion():
+    api = FakeAPI()
+    arm = xarm(api)
+    api.calls.clear()
+    arm.stop()
+    assert api.calls == [("set_state", 4)]
+
+
+def _arm_lines(caplog):
+    return [r.getMessage() for r in caplog.records if r.name == "rootbot.robot.arm"]
+
+
+def test_mock_home_lifts_first(caplog):
+    caplog.set_level(logging.INFO, logger="rootbot.robot.arm")
+    MockArm(lift_mm=50).home()
+    assert _arm_lines(caplog) == ["MockArm: lift 50 mm", "MockArm: home"]
+
+
+def test_mock_stop_does_not_move(caplog):
+    caplog.set_level(logging.INFO, logger="rootbot.robot.arm")
+    MockArm(lift_mm=50).stop()
+    assert _arm_lines(caplog) == ["MockArm: stop"]
+
+
 def test_freedrive_on_and_off():
     api = FakeAPI()
     arm = xarm(api)
@@ -123,7 +299,7 @@ def test_freedrive_on_and_off():
 
 def test_tcp_pose_and_ik():
     arm = xarm(FakeAPI())
-    assert arm.tcp_pose() == [431.2, 23.3, 701.9, -176.1, 18.2, -83.2]
+    assert arm.tcp_pose() == [431.2, 23.3, 201.9, -176.1, 18.2, -83.2]
     assert arm.inverse_kinematics([10.0] * 6) == [1.0] * 6 + [0.0]  # 7 кутів
 
 
@@ -146,6 +322,9 @@ def test_created_from_config(monkeypatch, no_real_arm):
     arm = create_arm(cfg)
     assert isinstance(arm, XArm) and arm.speed_deg_s == cfg["robot"]["joint_speed_deg_s"]
     assert arm.home_joints == START
+    assert arm.lift_mm == cfg["robot"]["lift_mm"]
+    assert arm.max_z_mm == cfg["robot"]["workspace_mm"]["z"][1]
+    assert arm.home_speed_deg_s == cfg["robot"]["home_speed_deg_s"]
 
 
 def test_not_connected_is_temporary(monkeypatch, no_real_arm):
@@ -187,3 +366,11 @@ def test_mock_from_config():
     cfg = load_config()
     cfg["robot"]["mock"] = True
     assert isinstance(arm_module.create_arm(cfg), MockArm)
+
+
+def test_mock_lift_height_comes_from_config(caplog):
+    cfg = load_config()
+    cfg["robot"]["mock"], cfg["robot"]["lift_mm"] = True, 70
+    caplog.set_level(logging.INFO, logger="rootbot.robot.arm")
+    create_arm(cfg).lift()
+    assert _arm_lines(caplog) == ["MockArm: lift 70 mm"]

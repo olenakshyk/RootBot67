@@ -96,7 +96,7 @@ set_position`, працює з `with`; позиція скрізь **0.0..1.0**,
 
 ```text
 src/rootbot/robot/
-├── arm.py         # Arm (протокол, home()), MockArm (рухи в лог), XArm (через SDK; заплановано)
+├── arm.py         # Arm (протокол: home(), lift(), stop()), MockArm (рухи в лог), XArm (через SDK; заплановано)
 ├── gripper.py     # Gripper (протокол), MockGripper, UFactoryGripper (SDK); create_gripper за config
 ├── transforms.py  # перетворення поз і точок (камера ↔ фланець ↔ база ↔ дошка)
 ├── hand_eye.py    # (заплановано) hand-eye калібрування: поза камери в базі з пози фланця
