@@ -13,8 +13,9 @@
   знаходить там фігурку бота, бере її й ставить у target. Невдача — PickError: Orchestrator
   повторює крок, потім кличе людину.
 
-Запас: слоти supply.slots_mm заповнені на старті гри; береться з останнього заповненого слоту,
-кладеться в перший вільний. Облік змінюється лише після вдалого перенесення.
+Запас: на старті гри заповнені перші supply.start_count слотів supply.slots_mm (за правилами 14:
+25 воїнів мінус 11 на мапі); береться з останнього заповненого слоту, кладеться в перший вільний.
+Облік змінюється лише після вдалого перенесення.
 """
 
 from __future__ import annotations
@@ -60,14 +61,19 @@ class Manipulator:
         picker: VisualPicker | None = None,
         board: BoardToRobot | None = None,
         supply_slots: list[BoardPoint] | None = None,
+        supply_count: int | None = None,
     ) -> None:
-        """picker і board — None: режим log (лише лог)."""
+        """picker і board — None: режим log (лише лог). supply_count — скільки перших слотів
+        заповнено на старті (None — усі)."""
         self.arm = arm
         self.gripper = gripper
         self.picker = picker
         self.board = board
         self.supply_slots = list(supply_slots or [])
-        self.supply_filled = [True] * len(self.supply_slots)  # на старті запас повний
+        n = len(self.supply_slots) if supply_count is None else supply_count
+        if not 0 <= n <= len(self.supply_slots):
+            raise ValueError(f"supply.start_count {n} does not fit {len(self.supply_slots)} slots")
+        self.supply_filled = [i < n for i in range(len(self.supply_slots))]
 
     def move(self, task: PieceMoveTask) -> None:
         if self.picker is None or self.board is None:
@@ -149,5 +155,11 @@ def create_manipulator(
         )
     except PickError as e:
         raise FatalError(str(e)) from e
-    slots = [BoardPoint(x, y) for x, y in cfg.get("supply", {}).get("slots_mm") or []]
-    return Manipulator(arm, gripper, picker, transforms.load(board_file), slots)
+    supply = cfg.get("supply", {})
+    slots = [BoardPoint(x, y) for x, y in supply.get("slots_mm") or []]
+    count = supply.get("start_count")
+    if slots and count is not None and not 0 <= count <= len(slots):
+        raise FatalError(f"supply.start_count {count} does not fit {len(slots)} supply.slots_mm")
+    return Manipulator(
+        arm, gripper, picker, transforms.load(board_file), slots, count if slots else None
+    )

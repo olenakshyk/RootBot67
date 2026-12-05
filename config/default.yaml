@@ -122,6 +122,7 @@ vision:
 supply:
   # Slots of the bot's warrior tray, board frame (mm) - TBD after tray is printed
   slots_mm: []
+  start_count: 14            # warriors in the supply at game start (25 - 11 on the map): the first slots are filled
 
 game:
   dice: manual               # manual: the operator enters each roll in the app | automated: the robot throws real dice (planned)
