@@ -217,13 +217,17 @@ class Orchestrator:
         2. розпізнати (detect); огляд, що не покрив жодної галявини (з request.clearings, якщо
            задано), — знову з кроку 1 для всієї цілі, а після ліміту — TemporaryError;
         3. уточнювати, поки детектору є що переглянути (refine).
+        Без кадрів (Scanner нічим не може допомогти) той самий запит не повторюється.
         Повертає найкраще, що є."""
         rechecks = 0
         while True:
             missing = self.detector.add_frames(self.scanner.scan(request), target=target)
             while missing and rechecks < self.max_rechecks:
                 rechecks += 1
-                missing = self.detector.add_frames(self.scanner.scan(missing))
+                frames = self.scanner.scan(missing)
+                if not frames:
+                    break
+                missing = self.detector.add_frames(frames)
             obs, recheck = self.detector.detect()
             if self._covers_any_clearing(obs, request):
                 break
@@ -233,7 +237,10 @@ class Orchestrator:
             log.warning(f"{self._nothing_seen(request)}: scanning again")
         while recheck and rechecks < self.max_rechecks:
             rechecks += 1
-            obs, recheck = self.detector.refine(obs, self.scanner.scan(recheck))
+            frames = self.scanner.scan(recheck)
+            if not frames:
+                break
+            obs, recheck = self.detector.refine(obs, frames)
         if recheck:
             log.warning(f"still unsure after {rechecks} rechecks: {recheck}")
         return obs
