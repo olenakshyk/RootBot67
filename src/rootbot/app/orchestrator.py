@@ -21,6 +21,7 @@ from py_trees.common import Status
 from rootbot.app.move_planner import MovePlanner
 from rootbot.app.operator_ui import (
     BattleInfo,
+    BrutalTactics,
     CardGiven,
     DiceRolled,
     EndGame,
@@ -29,6 +30,7 @@ from rootbot.app.operator_ui import (
     Notice,
     OperatorServer,
     OrderCardRevealed,
+    StandAndDeliver,
     YourTurn,
 )
 from rootbot.common.errors import FatalError
@@ -59,7 +61,7 @@ class TurnContext:
     winner: Faction | None = None  # хто набрав win_points
     birdsong: Score | None = None  # ПО на Світанку цього ходу: про них бот розповідає людям
     notice_until: float | None = None  # time.monotonic(), до якого показується повідомлення
-    cards_given: int = 0
+    bonus_scores: list[Score] = field(default_factory=list)  # ПО між ходами, ще не враховані
     order_cards: list[OrderCard] = field(default_factory=list)
     dice: list[DiceRolled] = field(default_factory=list)
     # хід
@@ -167,16 +169,16 @@ class Orchestrator:
             memory=False,
             children=[Check("TurnRequested?", lambda: self.ctx.turn_requested), turn],
         )
-        card_given = py_trees.composites.Sequence(
-            "card given",
+        bonus_score = py_trees.composites.Sequence(
+            "bonus score",
             memory=False,
             children=[
-                Check("CardGivenPending?", lambda: self.ctx.cards_given > 0),
-                ScoreCardGiven(self),
+                Check("ScorePending?", lambda: bool(self.ctx.bonus_scores)),
+                ScoreBetweenTurns(self),
             ],
         )
         what_now = py_trees.composites.Selector(
-            "what now", memory=False, children=[bot_turn, card_given, Idle(self)]
+            "what now", memory=False, children=[bot_turn, bonus_score, Idle(self)]
         )
         return py_trees.composites.Sequence(
             "root", memory=False, children=[ReadSignals(self), what_now]
@@ -295,7 +297,14 @@ class ReadSignals(Step):
                 case NewGame():
                     log.info("new game: ignored, this game is not over")
                 case CardGiven():
-                    ctx.cards_given += 1
+                    points = self.o.game["traits"]["card_given_points"]
+                    ctx.bonus_scores.append(bot.card_given(points=points))
+                case BrutalTactics():
+                    points = self.o.game["cards"]["brutal_tactics_points"]
+                    ctx.bonus_scores.append(bot.brutal_tactics(points=points))
+                case StandAndDeliver():
+                    points = self.o.game["cards"]["stand_and_deliver_points"]
+                    ctx.bonus_scores.append(bot.stand_and_deliver(points=points))
                 case KeepRemoved():  # тимчасово: AUT-13
                     ctx.state.keep_clearing = None
                     self.o.status(keep_destroyed=True)
@@ -312,15 +321,19 @@ class Idle(Step):
         return Status.RUNNING
 
 
-class ScoreCardGiven(Step):
+class ScoreBetweenTurns(Step):
+    """ПО між ходами («Карту дано», Brutal Tactics, Stand and Deliver!): +ПО, рука пересуває
+    маркер рахунку. Кожне ПО рахується раз (done), а знімається з черги лише після переміщень."""
+
     def step(self) -> Status:
-        if "card_given" not in self.o.ctx.done:
-            score = bot.card_given(points=self.o.game["traits"]["card_given_points"])
+        ctx = self.o.ctx
+        if "bonus_score" not in ctx.done:
+            score = ctx.bonus_scores[0]
             self.o.add_score(score.points, score.reason)
-            self.o.ctx.done.add("card_given")
+            ctx.done.add("bonus_score")
         self.o.run_tasks()
-        self.o.ctx.done.discard("card_given")
-        self.o.ctx.cards_given -= 1
+        ctx.done.discard("bonus_score")
+        ctx.bonus_scores.pop(0)
         return Status.SUCCESS
 
 
@@ -430,12 +443,22 @@ class Battles(Step):
                 return Status.RUNNING
             dice = ctx.dice.pop(0)
             result = bot.resolve_battle(
-                state, battle, dice.rolls, vagabond_swords=dice.vagabond_swords
+                state,
+                battle,
+                dice.rolls,
+                vagabond_swords=dice.vagabond_swords,
+                armorers=dice.armorers,
+                sappers=dice.sappers,
             )
             log.info(f"battle in clearing {battle.clearing}: {result}")
             state.add_warriors(battle.clearing, -result.bot_warriors_lost)
+            score = bot.battle_score(result, **o.game["battle"])
+            if score.points:
+                o.add_score(score.points, score.reason)
             hits = result.defender_hits
             message = f"{battle.defender.value}: remove {hits} in clearing {battle.clearing}"
+            if result.defender_buildings_lost:
+                message += f" ({result.defender_buildings_lost} of them buildings or tokens)"
             if result.keep_lost:
                 state.keep_clearing = None
                 message += "; remove the Keep"  # тимчасово: AUT-8

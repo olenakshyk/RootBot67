@@ -195,6 +195,17 @@ export function GameOver({ state, sender }) {
 
 // --- інші сигнали ---
 
+// Карти, за які бот отримує ПО в хід людей (docs/game-rules.md, «Карти гравців проти бота»)
+const SCORING_SIGNALS = [
+  { name: "card-given", label: "Card given to bot", note: "Card given: the bot scores 1 VP." },
+  { name: "brutal-tactics", label: "Brutal Tactics", note: "Brutal Tactics: the bot scores 1 VP." },
+  {
+    name: "stand-and-deliver",
+    label: "Stand and Deliver!",
+    note: "Stand and Deliver!: take the top card of the deck, the bot scores 1 VP.",
+  },
+];
+
 // keepGone: Keep уже знищено, а відбудувати його не можна, тож кнопки «Keep destroyed» немає
 export function OtherSignals({ sender, onEndGame, onKeepDestroyed, keepGone, disabled }) {
   const keepDestroyed = async () => {
@@ -205,14 +216,17 @@ export function OtherSignals({ sender, onEndGame, onKeepDestroyed, keepGone, dis
     <section class="others" aria-labelledby="others-title">
       <h2 id="others-title">Other signals</h2>
       <div class="others-row">
-        <button
-          type="button"
-          class=${keepGone ? "slab quiet torn wide" : "slab quiet torn"}
-          aria-disabled=${String(disabled)}
-          onClick=${() => !disabled && sender.send("card-given", null, "Card given: the bot scores 1 VP.")}
-        >
-          Card given to bot
-        </button>
+        ${SCORING_SIGNALS.map(
+          (s, i) => html`<button
+            key=${s.name}
+            type="button"
+            class=${keepGone && i === 0 ? "slab quiet torn wide" : "slab quiet torn"}
+            aria-disabled=${String(disabled)}
+            onClick=${() => !disabled && sender.send(s.name, null, s.note)}
+          >
+            ${s.label}
+          </button>`,
+        )}
         ${!keepGone &&
         html`<button type="button" class="slab quiet torn" aria-disabled=${String(disabled)} onClick=${keepDestroyed}>
           Keep destroyed
