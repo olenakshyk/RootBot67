@@ -29,6 +29,13 @@ log = logging.getLogger(__name__)
 _SOMATIC_MODULE = "rootbot.robot.gripper_somatic"
 
 
+class GripperStepTooSmall(ValueError):
+    """Зміна позиції менша за мінімальний крок гріппера: залізо на неї не рухається."""
+
+
+ALREADY_THERE = 0.01  # різниця позицій, меншу за цю, вважаємо «вже там» (шум зчитування)
+
+
 class Gripper(Protocol):
     """Що вміє будь-який гріппер (mock, ufactory, somatic). Розширюється разом з Manipulator."""
 
@@ -79,12 +86,17 @@ class UFactoryGripper:
     """Стандартний гріппер UFACTORY xArm через офіційний SDK (xarm-python-sdk).
 
     Позиція 0.0 (закрито) .. 1.0 (відкрито); SDK оперує «пульсами» 0..max_pulse, ми масштабуємо.
-    Числа заліза (max_pulse, speed_rpm, timeout_s) — з config robot.ufactory_gripper.
+    Числа заліза (max_pulse, speed_rpm, timeout_s, min_step) — з config robot.ufactory_gripper.
+    На зміну позиції, меншу за min_step (~0.07), гріппер не рухається: set_position тоді кидає
+    GripperStepTooSmall, а не мовчки нічого не робить.
     SDK — опційна залежність (extra `robot`): pip install 'rootbot[robot]'.
     """
 
-    def __init__(self, ip: str, max_pulse: int, speed_rpm: int, timeout_s: float) -> None:
+    def __init__(
+        self, ip: str, max_pulse: int, speed_rpm: int, timeout_s: float, min_step: float = 0.0
+    ) -> None:
         self._ip = ip
+        self._min_step = min_step
         self._max_pulse = max_pulse
         self._speed_rpm = speed_rpm
         self._timeout_s = timeout_s
@@ -160,6 +172,15 @@ class UFactoryGripper:
             raise FatalError(f"gripper position must be within 0.0..1.0, got {position}")
         if self._arm is None:
             raise TemporaryError("ufactory gripper: not connected (call connect() first)")
+        if self._min_step:
+            change = abs(position - self.get_position())
+            if change <= ALREADY_THERE:
+                return position
+            if change < self._min_step:
+                raise GripperStepTooSmall(
+                    f"gripper: change {change:.3f} is below the minimal step {self._min_step} "
+                    "(robot.ufactory_gripper.min_step): the gripper would not move"
+                )
         pulse = round(position * self._max_pulse)
         code = self._arm.set_gripper_position(pulse, wait=True, timeout=self._timeout_s)
         if code != 0:
@@ -187,7 +208,9 @@ def create_gripper(cfg: dict) -> Gripper:
 
     if kind == "ufactory":
         hw = robot["ufactory_gripper"]
-        return UFactoryGripper(ip, hw["max_pulse"], hw["speed_rpm"], hw["timeout_s"])
+        return UFactoryGripper(
+            ip, hw["max_pulse"], hw["speed_rpm"], hw["timeout_s"], hw.get("min_step", 0.0)
+        )
 
     if kind == "somatic":
         try:

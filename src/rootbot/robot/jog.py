@@ -1,8 +1,8 @@
-"""Ручне керування рукою з клавіатури: логіка без терміналу (термінал: scripts/jog_robot.py).
+"""Ручне керування рукою: логіка пульта без інтерфейсу (пульт на телефоні: scripts/jog_phone.py).
 
 Кроки в системі бази робота, на швидкості robot.debug_speed_mm_s. Бічні межі тримає safety
-boundary в xArm Studio. Орієнтація інструмента та сама, крім клавіш повороту (yaw) і
-«інструмент вниз» (roll 180, pitch 0).
+boundary в xArm Studio. Орієнтація інструмента та сама, крім кнопок повороту (yaw) і
+«інструмент вниз» (roll 180, pitch 0). Підлогу (floor_z_mm) перевіряє сама рука.
 
 Збережені точки (save_point) пишуться в YAML: назва -> поза кінця руки, кути суглобів, позиція
 гріппера. З них калібрування дошки бере точки, яких торкався кінець пальців.
@@ -21,8 +21,13 @@ from rootbot.robot.gripper import Gripper
 
 log = logging.getLogger(__name__)
 
-STEPS = {"1": (1.0, 1.0), "2": (5.0, 5.0), "3": (20.0, 15.0)}  # клавіша -> (мм, градуси)
-MOVES = {  # клавіша -> (індекс у позі x, y, z, roll, pitch, yaw; знак)
+STEPS = {
+    "1": (1.0, 1.0),
+    "2": (5.0, 5.0),
+    "3": (20.0, 15.0),
+    "4": (50.0, 30.0),
+}  # кнопка кроку -> (мм, °)
+MOVES = {  # кнопка руху -> (індекс у позі x, y, z, roll, pitch, yaw; знак)
     "w": (0, +1),
     "s": (0, -1),
     "a": (1, +1),
@@ -32,14 +37,6 @@ MOVES = {  # клавіша -> (індекс у позі x, y, z, roll, pitch, y
     "e": (5, +1),
     "q": (5, -1),
 }
-HELP = """\
-  w / s   +X / -X        a / d   +Y / -Y        r / f   up / down (Z)
-  q / e   rotate yaw -/+ (around Z)             1 / 2 / 3   step 1 / 5 / 20 mm (1 / 5 / 15 deg)
-  o / c   gripper open / close                  g   gripper to a value 0.0..1.0
-  v       tool straight down (roll 180, pitch 0), asks first
-  p       save this point (asks a name)         space   print pose
-  h       this help                             x   quit
-  Ctrl+C  stop the arm (and the gripper) at once and quit"""
 
 
 def fmt(values: list[float]) -> str:
@@ -64,30 +61,34 @@ class JogSession:
         pose = self.arm.tcp_pose()
         return f"pose {fmt(pose)}  step {self.step_mm:g} mm / {self.step_deg:g} deg"
 
-    def handle(self, key: str) -> str | None:
-        """Одна клавіша -> що надрукувати. Клавіші, що питають щось (g, v, p), - окремі методи."""
-        if key in MOVES:
-            index, sign = MOVES[key]
-            step = self.step_deg if index >= 3 else self.step_mm
-            target = self.arm.tcp_pose()
-            target[index] += sign * step
-            return self.move_to(target)
-        if key in STEPS:
-            self.step_mm, self.step_deg = STEPS[key]
-            return self.status()
-        if key == "o":
-            return f"gripper {self.gripper.set_position(1.0):.3f}"
-        if key == "c":
-            return f"gripper {self.gripper.set_position(0.0):.3f}"
-        if key == " ":
-            return f"{self.status()}  joints {fmt(self.arm.joints())}"
-        if key == "h":
-            return HELP
-        return None
+    def move(self, key: str) -> str:
+        """Один крок кнопкою руху (MOVES) на поточний крок (STEPS)."""
+        index, sign = MOVES[key]
+        step = self.step_deg if index >= 3 else self.step_mm
+        target = self.arm.tcp_pose()
+        target[index] += sign * step
+        return self.move_to(target)
+
+    def set_step(self, key: str) -> str:
+        self.step_mm, self.step_deg = STEPS[key]
+        return self.status()
 
     def move_to(self, target: list[float]) -> str:
         self.arm.move_pose(target, self.speed_mm_s)
         return self.status()
+
+    def go_above(self, x: float, y: float, clearance_mm: float) -> str:
+        """Над точкою x, y на безпечній висоті: спершу вгору (якщо нижче), далі лише по x, y.
+        Безпечна висота - підлога + clearance_mm (без підлоги - поточна висота, лише не нижче).
+        Орієнтація інструмента та сама."""
+        pose = self.arm.tcp_pose()
+        floor = self.arm.floor_z_mm
+        safe_z = max(pose[2], floor + clearance_mm) if floor is not None else pose[2]
+        if safe_z > pose[2]:
+            up = self.move_to([*pose[:2], safe_z, *pose[3:]])
+            if up.startswith("refused"):
+                return up
+        return self.move_to([x, y, safe_z, *pose[3:]])
 
     def tool_down_target(self) -> list[float]:
         x, y, z, _, _, yaw = self.arm.tcp_pose()
@@ -96,10 +97,16 @@ class JogSession:
     def gripper_to(self, value: float) -> str:
         return f"gripper {self.gripper.set_position(value):.3f}"
 
+    def load_points(self) -> dict:
+        if not self.points_file.exists():
+            return {}
+        return yaml.safe_load(self.points_file.read_text(encoding="utf-8")) or {}
+
+    def point_names(self) -> list[str]:
+        return list(self.load_points())
+
     def save_point(self, name: str) -> str:
-        points = {}
-        if self.points_file.exists():
-            points = yaml.safe_load(self.points_file.read_text(encoding="utf-8")) or {}
+        points = self.load_points()
         points[name] = {
             "tcp_pose": [round(v, 2) for v in self.arm.tcp_pose()],
             "joints": [round(v, 2) for v in self.arm.joints()],
