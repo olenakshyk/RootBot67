@@ -1,8 +1,17 @@
-# Example output of scripts/calibrate_board_to_robot.py.
-# Real files in this folder are generated per workstation and are not committed.
-board_to_robot:
-  rotation_rad: 0.0
-  translation_mm: [0.0, 0.0]
-  table_z_mm: 0.0
-  max_residual_mm: 0.0
-  date: "YYYY-MM-DD"
+# Example formats of the calibration files read by vision/board_pose.py (create_board_pose_estimator).
+# Real files in this folder are made per workstation and are not committed.
+# Without either of them the board pose is unknown.
+
+# --- config/calibration/camera.yaml (camera.intrinsics_file; docs/calibration.md, step 1) ---
+camera_matrix:               # 3x3: fx, fy (focal length, px), cx, cy (image center, px)
+  - [1400.0, 0.0, 960.0]
+  - [0.0, 1400.0, 540.0]
+  - [0.0, 0.0, 1.0]
+dist_coeffs: [0.0, 0.0, 0.0, 0.0, 0.0]  # lens distortion k1, k2, p1, p2, k3 (OpenCV order)
+image_size_px: [1920, 1080]  # frame size the camera was calibrated for: width, height
+
+# --- config/calibration/camera_mount.yaml (camera.mount_file; docs/calibration.md, step 3) ---
+# Camera pose in the flange frame (docs/decisions/0008-camera-pose-from-flange.md).
+camera_in_arm:
+  xyz_mm: [0.0, 0.0, 0.0]
+  rpy_deg: [0.0, 0.0, 0.0]   # roll, pitch, yaw

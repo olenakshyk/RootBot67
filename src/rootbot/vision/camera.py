@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
 from typing import Any, Protocol
@@ -22,11 +23,22 @@ import numpy as np
 import numpy.typing as npt
 
 from rootbot.common.errors import FatalError, TemporaryError
+from rootbot.common.types import Pose
 from rootbot.config import ROOT
 
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png"}
 
 Frame = npt.NDArray[np.uint8]  # кадр BGR, як у OpenCV
+
+
+@dataclass(frozen=True, eq=False)
+class ScanFrame:
+    """Кадр огляду: зображення й поза руки, з якої його знято (так його віддає Scanner)."""
+
+    image: Frame
+    # фланець руки в системі основи робота в мить знімка (docs/vision.md -> V1);
+    # None — поза невідома (MockArm, кадри з теки), тоді позу дошки з цього кадру не рахуємо
+    arm_pose_in_base: Pose | None = None
 
 
 class Camera(Protocol):
