@@ -24,7 +24,6 @@ import logging
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
-from typing import Literal
 
 import py_trees
 from py_trees.common import Status
@@ -348,14 +347,15 @@ class Orchestrator:
             if self.ctx.game_over:
                 raise GameOver()
 
-    def arm_or_report(self, action: Literal["home", "lift"]) -> None:
-        """Рука в home (кінець гри) або лише вгору (чекаємо людину: у home не їхати, поки людина
+    def arm_or_report(self, action: Callable[[], None]) -> None:
+        """arm.home (кінець гри) або arm.lift (чекаємо людину: у home не їхати, поки людина
         поруч); збій руки програму не зупиняє: він у лозі й у статусі (error)."""
+        name = action.__name__
         try:
-            getattr(self.arm, action)()
+            action()
         except Exception as e:
-            log.exception(f"arm {action} failed")
-            failure = f"arm {action} failed: {e}"
+            log.exception(f"arm {name} failed")
+            failure = f"arm {name} failed: {e}"
             self.ctx.error = failure if self.ctx.error is None else f"{self.ctx.error}; {failure}"
             self.status(error=self.ctx.error)
 
@@ -671,7 +671,7 @@ class AbortTurn(Step):
     незавершені дії забуто, хід завершено."""
 
     def step(self) -> Status:
-        self.o.arm_or_report("home" if self.o.ctx.game_over else "lift")
+        self.o.arm_or_report(self.o.arm.home if self.o.ctx.game_over else self.o.arm.lift)
         self.o.drop_arm_actions()
         self.o.ctx.in_turn = self.o.ctx.turn_requested = False
         if not self.o.ctx.game_over:
@@ -726,7 +726,7 @@ class RetryOrAskHuman(py_trees.decorators.Decorator):
             log.warning(f"{self.decorated.name}: 🟡 retry {self.failures}/{self.o.step_retries}")
             return Status.RUNNING
         log.error(f"{self.decorated.name}: 🔴 needs help, waiting for «bot turn» to continue")
-        self.o.arm_or_report("lift")
+        self.o.arm_or_report(self.o.arm.lift)
         self.o.ctx.resume, self.waiting = False, True
         self.o.wait_for(
             WaitingFor.YOUR_TURN, f"needs help: {self.decorated.name}", error=self.o.ctx.error
