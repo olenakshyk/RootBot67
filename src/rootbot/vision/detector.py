@@ -44,7 +44,7 @@ from rootbot.vision.board_pose import (
     get_final_pose_estimation,
 )
 from rootbot.vision.camera import ScanFrame
-from rootbot.vision.observation import BoardObservation, RecheckRequest
+from rootbot.vision.observation import BoardObservation, PiecePosition, RecheckRequest
 from rootbot.vision.piece_detector_model import PieceDetectorModel
 
 log = logging.getLogger(__name__)
@@ -304,14 +304,14 @@ class Detector:
                 continue
             if piece.kind is PieceKind.KEEP:
                 observation.keep_clearing = piece.clearing
+            elif piece.kind in COUNTED:
+                counts = observation.pieces[piece.clearing].setdefault(piece.faction, PieceCounts())
+                attr = COUNTED[piece.kind]
+                setattr(counts, attr, getattr(counts, attr) + 1)
+            else:
                 continue
-            attr = COUNTED.get(piece.kind)
-            if attr is None:
-                continue
-            counts = observation.pieces[piece.clearing].setdefault(piece.faction, PieceCounts())
-            setattr(counts, attr, getattr(counts, attr) + 1)
             observation.positions[piece.clearing].setdefault(piece.faction, []).append(
-                piece.point()
+                PiecePosition(piece.kind, piece.point())
             )
 
     def _quality_recheck(

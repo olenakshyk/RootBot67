@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from rootbot.app.collisions.gripper_fingers import FingerGeometry
 from rootbot.app.move_planner import MovePlanner
 from rootbot.app.operator_ui import OperatorServer
 from rootbot.app.orchestrator import Orchestrator
@@ -17,6 +18,7 @@ from rootbot.vision.observation import BoardObservation, RecheckRequest
 AUTUMN = Path(__file__).resolve().parents[2] / "config" / "maps" / "autumn.yaml"
 C = ClearingId
 EYRIE = Faction.EYRIE
+FINGERS = FingerGeometry(tip_width_mm=18, tip_thickness_mm=22, max_opening_mm=70)
 
 
 class Fakes:
@@ -79,7 +81,7 @@ def make(observations, **game):
         scanner=fakes,
         detector=fakes,
         board=board,
-        planner=MovePlanner(board, [], spacing_mm=30),
+        planner=MovePlanner(board, [], (570.0, 440.0), FINGERS, 3),
         manipulator=fakes,
         server=server,
         cfg=cfg,
