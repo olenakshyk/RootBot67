@@ -37,12 +37,12 @@ import cv2
 import yaml
 
 from rootbot.common.errors import FatalError
-from rootbot.common.types import ClearingId
+from rootbot.common.types import ClearingId, Pose
 from rootbot.config import ROOT
 from rootbot.robot.arm import Arm, ArmError
 from rootbot.robot.scan_poses import ScanPose, joint_step, load_scan_poses
 from rootbot.vision.board_mask import BoardMask
-from rootbot.vision.camera import Camera, Frame
+from rootbot.vision.camera import Camera, ScanFrame
 from rootbot.vision.observation import RecheckReason, RecheckRequest
 
 log = logging.getLogger(__name__)
@@ -73,7 +73,7 @@ class Scanner:
         self._scans = 0  # скільки оглядів зроблено за запуск
         self._used: set[str] = set()  # пози, з яких уже знімали в цьому огляді
 
-    def scan(self, request: RecheckRequest | None = None) -> list[Frame]:
+    def scan(self, request: RecheckRequest | None = None) -> list[ScanFrame]:
         """Огляд з початкової пози або перегляд того, що просить детектор."""
         if request is None or not set(request.reasons) <= RECHECKS:
             self._used = set()
@@ -87,7 +87,7 @@ class Scanner:
             frames = [self.shoot(pose) for pose in poses]
             self._used |= {pose.name for pose in poses}
         else:
-            poses, frames = [], [self.camera.capture()]
+            poses, frames = [], [self._capture()]
         self._scans += 1
         if self.frames_dir is not None:
             self._save(frames, request, poses)
@@ -107,12 +107,19 @@ class Scanner:
             log.info(f"scan: poses {[p.name for p in poses]}")
         return poses
 
-    def shoot(self, pose: ScanPose, speed_deg_s: float | None = None) -> Frame:
+    def shoot(self, pose: ScanPose, speed_deg_s: float | None = None) -> ScanFrame:
         """Стати в позу, дочекатися, поки рука заспокоїться, і зняти кадр."""
         for joints in self.route(pose.joints):
             self.arm.move_joints(joints, speed_deg_s)
         time.sleep(self.settle_s)
-        return self.camera.capture()
+        return self._capture()
+
+    def _capture(self) -> ScanFrame:
+        """Кадр з поточного місця разом з позою руки (arm.tcp_pose) у мить знімка: з неї Detector
+        рахує позу дошки. Це поза фланця, лише поки TCP offset в xArm Studio нульовий
+        (docs/decisions/0008-camera-pose-from-flange.md)."""
+        arm_pose_in_base = Pose.from_xyz_rpy(*self.arm.tcp_pose())
+        return ScanFrame(self.camera.capture(), arm_pose_in_base)
 
     def route(self, target: list[float]) -> list[list[float]]:
         """Кути, через які їхати до target: напряму або через початкову позу (рука не рухається)."""
@@ -160,7 +167,7 @@ class Scanner:
         return chosen
 
     def _save(
-        self, frames: list[Frame], request: RecheckRequest | None, poses: list[ScanPose]
+        self, frames: list[ScanFrame], request: RecheckRequest | None, poses: list[ScanPose]
     ) -> None:
         """Кадри огляду + опис (debug)."""
         assert self.frames_dir is not None
@@ -168,7 +175,7 @@ class Scanner:
         name = f"scan_{self._scans:03d}"
         for i, frame in enumerate(frames):
             path = self.frames_dir / f"{name}_frame_{i}.jpg"
-            cv2.imwrite(str(path), frame, [cv2.IMWRITE_JPEG_QUALITY, 95])
+            cv2.imwrite(str(path), frame.image, [cv2.IMWRITE_JPEG_QUALITY, 95])
         meta = {
             "reasons": ["board"] if request is None else [r.value for r in request.reasons],
             "clearings": [] if request is None else [int(c) for c in request.clearings],
