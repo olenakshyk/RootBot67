@@ -5,7 +5,9 @@ from pathlib import Path
 
 import pytest
 
+from rootbot.app.collisions.board_map import BoardMap
 from rootbot.app.collisions.gripper_fingers import FingerGeometry
+from rootbot.app.collisions.piece_on_map import PieceOnMap
 from rootbot.app.move_planner import MovePlanner
 from rootbot.app.operator_ui import OperatorServer, SignalRejected, WaitingFor
 from rootbot.app.orchestrator import Orchestrator
@@ -128,17 +130,19 @@ def make(observations, **game):
     board = load_board(AUTUMN)
     fakes = Fakes(observations)
     server = OperatorServer(die_max=cfg["game"]["die_max"])
+    board_map = BoardMap(tuple(cfg["board"]["size_mm"]), cfg["vision"]["merge_mm"])
     o = Orchestrator(
         arm=fakes,
         scanner=fakes,
         detector=fakes,
         board=board,
+        board_map=board_map,
         planner=MovePlanner(
             board,
-            tuple(cfg["board"]["size_mm"]),
+            board_map,
             [],
             FINGERS,
-            cfg["robot"]["grasp_margin_mm"],
+            cfg["robot"]["plan_margin_mm"],
             cfg["vision"]["merge_mm"],
         ),
         manipulator=fakes,
@@ -361,7 +365,7 @@ def test_move_onto_unscanned_clearing_scans_it_and_continues():
     tick_until(o, waiting(server, WaitingFor.YOUR_TURN))
     server.your_turn()
     tick_until(o, waiting(server, WaitingFor.ORDER_CARD))
-    assert C(2) not in o.planner.bot_positions
+    assert C(2) not in o.planner.bot_positions and not o.board_map.scanned(C(2))
     server.order_card(FOX_1)
     tick_until(o, waiting(server, WaitingFor.DICE))
     server.dice_rolled((3, 0))
@@ -399,14 +403,17 @@ def test_failed_arm_move_changes_nothing_until_retry_succeeds():
     o, fakes, server = make([alone])
     state = o.ctx.state
     state.update(pieces=alone.pieces, keep_clearing=None, scores={})
+    o.board_map.update(alone, [C(1), C(2)])
     o.planner.process(alone, [C(1), C(2)])
     o.ctx.arm_actions = [o.move_action(Move(C(1), C(2), 2))]
     tasks = list(o.ctx.arm_actions[0].tasks)
     before = {c: list(points) for c, points in o.planner.bot_positions.items()}
+    map_before = list(o.board_map.map2d.pieces)
     fakes.moves_to_fail = 1
     with pytest.raises(RuntimeError):
         o.run_arm_actions()
     assert o.planner.bot_positions == before
+    assert o.board_map.map2d.pieces == map_before
     assert o.planner.goals == tasks
     assert state.counts(C(1), BOT).warriors == 5 and state.counts(C(2), BOT).warriors == 0
 
@@ -415,6 +422,10 @@ def test_failed_arm_move_changes_nothing_until_retry_succeeds():
     assert o.planner.goals == [] and o.ctx.arm_actions == []
     assert o.planner.bot_positions[C(1)] == bot_points(alone, 1)[2:]
     assert o.planner.bot_positions[C(2)] == [task.target for task in tasks]
+    assert o.board_map.pieces_on(C(2)) == [
+        PieceOnMap(PieceKind.WARRIOR, task.target, None) for task in tasks
+    ]
+    assert len(o.board_map.pieces_on(C(1))) == 3
     assert state.counts(C(1), BOT).warriors == 3 and state.counts(C(2), BOT).warriors == 2
 
 

@@ -31,7 +31,7 @@ class BoardObservation:
     pieces: dict[ClearingId, dict[Faction, PieceCounts]] = field(default_factory=dict)
     # галявина, де розпізнано Keep; None — Keep не знайдено або його галявину видно цілком без нього
     keep_clearing: ClearingId | None = None
-    # де стоїть кожна фігурка на галявині, Фортеця теж (з цього MovePlanner будує карту колізій)
+    # де стоїть кожна фігурка на галявині, Фортеця теж (з цього Orchestrator будує BoardMap)
     positions: dict[ClearingId, dict[Faction, list[PiecePosition]]] = field(default_factory=dict)
     # ПО з доріжки рахунку; кого немає — не прочитано
     scores: dict[Faction, int] = field(default_factory=dict)
