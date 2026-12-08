@@ -47,6 +47,7 @@ def test_fatal_is_not_retried():
 def _config(tmp_path, **overrides):
     cfg = load_config()
     cfg["robot"]["mock"] = True
+    cfg["robot"]["gripper"] = "mock"
     cfg["camera"]["source"] = "folder"
     frames = tmp_path / "frames"
     frames.mkdir()

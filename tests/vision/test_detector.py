@@ -105,7 +105,7 @@ def test_counts_and_positions_by_clearing():
     ]
     obs, recheck = scan_and_detect(detector([view()], [boxes]))
     assert obs.pieces[C1][BOT].warriors == 2 and obs.pieces[C2][EYRIE].warriors == 1
-    assert len(obs.positions[C1][BOT]) == 2
+    assert [pos.kind for pos in obs.positions[C1][BOT]] == [PieceKind.WARRIOR, PieceKind.WARRIOR]
     assert recheck is None
 
 
@@ -187,6 +187,12 @@ def test_low_confidence_asks_to_recheck():
 def test_keep_sets_keep_clearing():
     obs, _ = scan_and_detect(detector([view()], [[box_at(near(C2), kind=PieceKind.KEEP)]]))
     assert obs.keep_clearing == C2
+
+
+def test_keep_has_a_position_for_the_collision_map():
+    """Фортеця стоїть на галявині, тож пальці можуть у неї врізатися: її точка теж у positions."""
+    obs, _ = scan_and_detect(detector([view()], [[box_at(near(C2), kind=PieceKind.KEEP)]]))
+    assert [pos.kind for pos in obs.positions[C2][BOT]] == [PieceKind.KEEP]
 
 
 # --- refine ---

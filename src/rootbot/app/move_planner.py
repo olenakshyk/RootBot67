@@ -6,10 +6,14 @@
 Приклад: Move(3 -> 7, 2 воїни) -> яких саме двох котів узяти на галявині 3 і на які вільні місця
 галявини 7 поставити.
 
-Детектор каже лише, хто де стоїть (BoardObservation.positions). Вільне місце планувальник шукає сам:
-точка в колі галявини (центр і радіус з мапи), найближча до центру, що не ближче за
-board.piece_spacing_mm до будь-якої фігурки. Він пам'ятає заплановане: узяте місце звільняється,
-поставлене — займається, тож наступні дії того самого ходу бачать актуальну дошку.
+Детектор каже, яка фігурка де стоїть (BoardObservation.positions: вид і точка). Ці фігурки
+планувальник кладе на карту колізій (Map2D, docs/decisions/0009-collision-map.md), а чи вміщається
+кіт і чи пролізуть пальці, каже GraspPlanner. Вільне місце — точка в колі галявини (центр і радіус
+з мапи), найближча до центру, де кіт нікого не перекриває і де пальці схвату можна опустити,
+нікого не зачепивши. Кут пальців для самого руху знаходить Manipulator. Котами бота вважаються
+лише його воїни.
+Планувальник пам'ятає заплановане: узяте місце звільняється, поставлене — займається, тож
+наступні дії того самого ходу бачать актуальну дошку.
 
 Якщо позиції котів не відомі, береться центр галявини: Manipulator уточнює місце кадром зблизька.
 """
@@ -20,7 +24,12 @@ import logging
 import math
 from collections.abc import Iterator
 
-from rootbot.common.types import BoardPoint, ClearingId
+from rootbot.app.collisions.collision_service import CollisionService
+from rootbot.app.collisions.grasp_planner import GraspPlanner
+from rootbot.app.collisions.gripper_fingers import FingerGeometry, create_finger_geometry
+from rootbot.app.collisions.map2d import Map2D
+from rootbot.app.collisions.piece_on_map import PieceOnMap
+from rootbot.common.types import BoardPoint, ClearingId, PieceKind
 from rootbot.game.actions import Move, Recruit
 from rootbot.game.board import Board
 from rootbot.game.state import BOT
@@ -29,26 +38,45 @@ from rootbot.vision.observation import BoardObservation
 
 log = logging.getLogger(__name__)
 
+SPOT_STEP_MM = 5  # крок між кандидатами на вільне місце
+
 
 class MovePlanner:
-    def __init__(self, board: Board, score_track: list[BoardPoint], spacing_mm: float) -> None:
+    def __init__(
+        self,
+        board: Board,
+        score_track: list[BoardPoint],
+        board_size_mm: tuple[float, float],
+        fingers: FingerGeometry,
+        grasp_margin_mm: float,
+    ) -> None:
         self.board = board
         self.score_track = score_track  # клітинки доріжки рахунку 0..30, мм дошки
-        self.spacing_mm = spacing_mm  # мін. відстань між центрами фігурок (фігурка + пальці)
+        self.board_size_mm = board_size_mm
+        # кінчики пальців обраного схвату й зазор між пальцем і фігуркою
+        self.grasp = GraspPlanner(CollisionService(), fingers, grasp_margin_mm)
         self.bot_positions: dict[ClearingId, list[BoardPoint]] = {}  # де коти бота
-        self.occupied: dict[ClearingId, list[BoardPoint]] = {}  # де будь-які фігурки
+        self.map = Map2D(board_size_mm, [])  # де будь-які фігурки
+        self._on_map: dict[ClearingId, list[PieceOnMap]] = {}  # фігурки карти по галявинах
 
     def process(
         self, observation: BoardObservation, clearings: list[ClearingId] | None = None
     ) -> None:
         """Хто де стоїть з огляду: усієї дошки або лише вказаних галявин."""
         if clearings is None:
-            self.bot_positions, self.occupied = {}, {}
+            self.bot_positions, self.map, self._on_map = {}, Map2D(self.board_size_mm, []), {}
             clearings = list(observation.positions)
         for c in clearings:
+            for piece in self._on_map.pop(c, []):
+                self.map.pieces.remove(piece)
             here = observation.positions.get(c, {})
-            self.bot_positions[c] = list(here.get(BOT, []))
-            self.occupied[c] = [point for points in here.values() for point in points]
+            # коти бота — лише воїни: будівлю чи жетон не беремо за кота
+            self.bot_positions[c] = [
+                pos.point for pos in here.get(BOT, []) if pos.kind == PieceKind.WARRIOR
+            ]
+            for positions in here.values():
+                for pos in positions:
+                    self._add(c, PieceOnMap(pos.kind, pos.point, None))  # поворот зір поки не дає
 
     def move(self, move: Move) -> list[PieceMoveTask]:
         return [PieceMoveTask(self._take(move.src), self._put(move.dst)) for _ in range(move.count)]
@@ -72,11 +100,12 @@ class MovePlanner:
         return [PieceMoveTask(self.score_track[old], self.score_track[new])]
 
     def free_spot(self, clearing: ClearingId) -> BoardPoint:
-        """Найближче до центру місце галявини, вільне від інших фігурок."""
+        """Найближче до центру місце галявини, де кіт нікого не перекриває і пальці схвату
+        можна опустити, нікого не зачепивши."""
         c = self.board[clearing]
-        taken = self.occupied.get(clearing, [])
-        for point in _candidates(c.center, c.radius_mm, self.spacing_mm / 2):
-            if all(math.dist((point.x, point.y), (q.x, q.y)) >= self.spacing_mm for q in taken):
+        for point in _candidates(c.center, c.radius_mm, SPOT_STEP_MM):
+            cat = PieceOnMap(PieceKind.WARRIOR, point, None)
+            if self.grasp.fits(self.map, cat) and self.grasp.grasp_yaw(self.map, cat) is not None:
                 return point
         log.warning(f"clearing {clearing}: no free spot, placing at the center")
         return c.center
@@ -84,15 +113,22 @@ class MovePlanner:
     def _take(self, clearing: ClearingId) -> BoardPoint:
         positions = self.bot_positions.get(clearing)
         point = positions.pop(0) if positions else self.board[clearing].center
-        if point in self.occupied.get(clearing, []):
-            self.occupied[clearing].remove(point)
+        here = self._on_map.get(clearing, [])
+        piece = next((p for p in here if p.center == point), None)
+        if piece is not None:
+            here.remove(piece)
+            self.map.pieces.remove(piece)
         return point
 
     def _put(self, clearing: ClearingId) -> BoardPoint:
         point = self.free_spot(clearing)
         self.bot_positions.setdefault(clearing, []).append(point)
-        self.occupied.setdefault(clearing, []).append(point)
+        self._add(clearing, PieceOnMap(PieceKind.WARRIOR, point, None))
         return point
+
+    def _add(self, clearing: ClearingId, piece: PieceOnMap) -> None:
+        self._on_map.setdefault(clearing, []).append(piece)
+        self.map.pieces.append(piece)
 
 
 def _candidates(center: BoardPoint, max_r: float, step: float) -> Iterator[BoardPoint]:
@@ -110,4 +146,11 @@ def _candidates(center: BoardPoint, max_r: float, step: float) -> Iterator[Board
 
 def create_move_planner(cfg: dict, board: Board) -> MovePlanner:
     track = [BoardPoint(float(x), float(y)) for x, y in cfg["board"].get("score_track_mm", [])]
-    return MovePlanner(board, track, cfg["board"]["piece_spacing_mm"])
+    width, height = cfg["board"]["size_mm"]
+    return MovePlanner(
+        board,
+        track,
+        (float(width), float(height)),
+        create_finger_geometry(cfg),
+        cfg["robot"]["grasp_margin_mm"],
+    )

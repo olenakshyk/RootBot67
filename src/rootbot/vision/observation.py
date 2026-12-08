@@ -13,16 +13,24 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from rootbot.common.types import BoardPoint, ClearingId, Faction, PieceCounts, Pose
+from rootbot.common.types import BoardPoint, ClearingId, Faction, PieceCounts, PieceKind, Pose
 from rootbot.vision.board_mask import BoardMask
+
+
+@dataclass(frozen=True)
+class PiecePosition:
+    """Де стоїть одна фігурка: її вид і точка основи в мм дошки."""
+
+    kind: PieceKind
+    point: BoardPoint
 
 
 @dataclass
 class BoardObservation:
     pieces: dict[ClearingId, dict[Faction, PieceCounts]] = field(default_factory=dict)
     keep_clearing: ClearingId | None = None  # де Keep (None, якщо не знайдено)
-    # де стоїть кожна фігурка: точка основи в мм дошки (вільні місця з цього рахує MovePlanner)
-    positions: dict[ClearingId, dict[Faction, list[BoardPoint]]] = field(default_factory=dict)
+    # де стоїть кожна фігурка на галявині, Фортеця теж (з цього MovePlanner будує карту колізій)
+    positions: dict[ClearingId, dict[Faction, list[PiecePosition]]] = field(default_factory=dict)
     # ПО з доріжки рахунку; кого немає — не прочитано
     scores: dict[Faction, int] = field(default_factory=dict)
     confidence: float = 0.0  # 0..1
