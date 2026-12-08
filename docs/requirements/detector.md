@@ -41,11 +41,11 @@
 | FR-V23 | Три публічні кроки по черзі: `add_frames(frames, target)` → `detect()` → `refine(observation, frames)`; цикли й ліміт спроб веде `Orchestrator` (спільний ліміт `camera.max_rechecks`). |
 | FR-V24 | `add_frames` — лише покриття, без моделі. Ціль — маска дошки (`BoardMask`): уся дошка, галявини (коло з мапи, розширене на `vision.clearing_margin`, 4 %) або інша маска. Повертає `RecheckRequest([RecheckReason.NOT_VISIBLE], uncovered=маска непокритого)`, поки кадри покривають менше `vision.min_coverage` (97 %) цілі, або `None`. Кадри накопичуються; новий огляд починається з `target` або першим `add_frames` після `detect()`. |
 | FR-V25 | `detect()` перевіряє покриття (неповне — попередження в лог і розпізнавання з тим, що є), запускає модель один раз на всіх накопичених кадрах і повертає `BoardObservation` (галявини, які видно цілком) + один `RecheckRequest` з усіма сумнівними галявинами (причини — список `reasons` з `RecheckReason`, у такому порядку: `DISAGREE`, `LOW_CONFIDENCE`) або `None`. `refine(observation, frames)` — лише після `detect()` (інакше помилка): розпізнає нові кадри й оновлює галявини, які на них видно цілком. |
-| FR-V26 | Вільних місць не рахує — лише хто де стоїть ([orchestrator.md → FR-P4](orchestrator.md)). |
+| FR-V26 | Вільних місць не рахує — лише хто де стоїть (вільні місця — `MovePlanner`, [ADR 0009](../decisions/0009-collision-map.md)). |
 | FR-V27 | `BoardObservation.board_pose` — поза дошки в системі основи робота на кожному огляді: для кожного кадру `solvePnP` за парами точок `BoardHomography` і поза камери в мить знімка; кадр, де поза промахується повз точки більше ніж на `vision.board_pose.max_reprojection_px`, відкидається; пози кадрів зводяться в одну, кадр із кутами дошки далі `max_spread_mm` від медіани відкидається. Без `camera.intrinsics_file` чи `camera.mount_file` — `None`. |
 | FR-V28 | Модель створюється один раз на старті (ваги + прогрів) і живе до кінця програми; кадри огляду йдуть у неї одним викликом. |
 | FR-V29 | Keep є рівно там, де його розпізнано на галявині (`keep_clearing`); галявина Keep, яку `detect()` чи `refine()` бачить цілком без нього, означає, що Keep знищено (`keep_clearing = None`). |
-| FR-V30 | Для кожної галявини, яку видно цілком, `BoardObservation` дає точки основи: `positions` — фігурок з `pieces` по фракціях (звідси рука бере фігурки бота), `occupied` — усіх фігурок на галявині будь-якої фракції й виду разом з Keep (з цього `MovePlanner` рахує вільні місця). |
+| FR-V30 | Для кожної галявини, яку видно цілком, `BoardObservation.positions` дає по фракціях вид і точку основи (`PiecePosition`) кожної фігурки з `pieces` і Keep: звідси рука бере котів бота, а `Orchestrator` будує карту дошки (`BoardMap`). |
 
 ## Нефункціональні вимоги (NFR)
 

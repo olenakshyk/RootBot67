@@ -19,8 +19,8 @@
 
 Рамка -> точка основи -> мм дошки -> найближча галявина (види ON_CLEARINGS, точки в межах дошки).
 Та сама фігурка з різних кадрів (фракція, вид, ближче за vision.merge_mm) — одна фігурка.
-Точки фігурок з `pieces` по фракціях — у `positions`; точки всіх фігурок галявини разом з Keep —
-у `occupied`.
+Вид і точка кожної фігурки з `pieces` і Keep, по фракціях, — у `positions` (з них Orchestrator
+будує карту дошки BoardMap).
 
 Поза дошки в системі основи: оцінка з кожного кадру (BoardPoseEstimator) ->
 get_final_pose_estimation один раз на detect() і заново на refine() -> BoardObservation.board_pose
@@ -45,7 +45,12 @@ from rootbot.vision.board_pose import (
     get_final_pose_estimation,
 )
 from rootbot.vision.camera import ScanFrame
-from rootbot.vision.observation import BoardObservation, RecheckReason, RecheckRequest
+from rootbot.vision.observation import (
+    BoardObservation,
+    PiecePosition,
+    RecheckReason,
+    RecheckRequest,
+)
 from rootbot.vision.piece_detector_model import PieceDetectorModel
 
 log = logging.getLogger(__name__)
@@ -166,7 +171,6 @@ class Detector:
             observation,
             pieces=dict(observation.pieces),
             positions=dict(observation.positions),
-            occupied=dict(observation.occupied),
         )
         views = self._find_boards(frames)
         self._views += views
@@ -302,28 +306,25 @@ class Detector:
     def _fill(
         self, observation: BoardObservation, pieces: list[_Piece], clearings: set[ClearingId]
     ) -> None:
-        """Записати кількості, позиції й зайняті точки фігурок і Keep для `clearings`
-        (інші галявини не чіпати)."""
+        """Записати кількості й позиції фігурок і Keep для `clearings` (інші галявини не чіпати)."""
         for clearing in clearings:
             observation.pieces[clearing] = {}
             observation.positions[clearing] = {}
-            observation.occupied[clearing] = []
         if observation.keep_clearing in clearings:
             observation.keep_clearing = None
         for piece in pieces:
             if piece.clearing not in clearings:
                 continue
-            observation.occupied[piece.clearing].append(piece.point())
             if piece.kind is PieceKind.KEEP:
                 observation.keep_clearing = piece.clearing
+            elif piece.kind in COUNTED:
+                counts = observation.pieces[piece.clearing].setdefault(piece.faction, PieceCounts())
+                attr = COUNTED[piece.kind]
+                setattr(counts, attr, getattr(counts, attr) + 1)
+            else:
                 continue
-            attr = COUNTED.get(piece.kind)
-            if attr is None:
-                continue
-            counts = observation.pieces[piece.clearing].setdefault(piece.faction, PieceCounts())
-            setattr(counts, attr, getattr(counts, attr) + 1)
             observation.positions[piece.clearing].setdefault(piece.faction, []).append(
-                piece.point()
+                PiecePosition(piece.kind, piece.point())
             )
 
     def _quality_recheck(
