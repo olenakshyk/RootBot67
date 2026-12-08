@@ -1,7 +1,7 @@
 """Ручне керування рукою з клавіатури: логіка без терміналу (термінал: scripts/jog_robot.py).
 
-Кроки в системі бази робота, на швидкості robot.debug_speed_mm_s; кожен крок перевіряє робочу
-зону (robot/workspace.py) до руху. Орієнтація інструмента та сама, крім клавіш повороту (yaw) і
+Кроки в системі бази робота, на швидкості robot.debug_speed_mm_s. Бічні межі тримає safety
+boundary в xArm Studio. Орієнтація інструмента та сама, крім клавіш повороту (yaw) і
 «інструмент вниз» (roll 180, pitch 0).
 
 Збережені точки (save_point) пишуться в YAML: назва -> поза кінця руки, кути суглобів, позиція
@@ -18,7 +18,6 @@ import yaml
 
 from rootbot.robot.arm import Arm
 from rootbot.robot.gripper import Gripper
-from rootbot.robot.workspace import Workspace
 
 log = logging.getLogger(__name__)
 
@@ -52,23 +51,18 @@ class JogSession:
         self,
         arm: Arm,
         gripper: Gripper,
-        workspace: Workspace,
         speed_mm_s: float,
         points_file: Path,
     ) -> None:
         self.arm = arm
         self.gripper = gripper
-        self.workspace = workspace
         self.speed_mm_s = speed_mm_s
         self.points_file = points_file
         self.step_mm, self.step_deg = STEPS["2"]
 
     def status(self) -> str:
         pose = self.arm.tcp_pose()
-        text = f"pose {fmt(pose)}  step {self.step_mm:g} mm / {self.step_deg:g} deg"
-        if not self.workspace.contains(pose[:3]):
-            text += "  (outside the workspace: only moves back toward it)"
-        return text
+        return f"pose {fmt(pose)}  step {self.step_mm:g} mm / {self.step_deg:g} deg"
 
     def handle(self, key: str) -> str | None:
         """Одна клавіша -> що надрукувати. Клавіші, що питають щось (g, v, p), - окремі методи."""
@@ -92,9 +86,6 @@ class JogSession:
         return None
 
     def move_to(self, target: list[float]) -> str:
-        reason = self.workspace.refusal(self.arm.tcp_pose(), target)
-        if reason:
-            return f"refused: {reason}"
         self.arm.move_pose(target, self.speed_mm_s)
         return self.status()
 

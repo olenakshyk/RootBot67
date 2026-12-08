@@ -1,20 +1,17 @@
-"""JogSession з MockArm і MockGripper: кроки, межі зони, гріппер, збереження точок."""
+"""JogSession з MockArm і MockGripper: кроки, гріппер, збереження точок."""
 
 import yaml
 
 from rootbot.robot.arm import MockArm
 from rootbot.robot.gripper import MockGripper
 from rootbot.robot.jog import JogSession
-from rootbot.robot.workspace import Workspace
-
-WS = Workspace(x=(100, 700), y=(-450, 450), z=(-20, 400))
 
 
 def session(tmp_path, pose=None):
     arm = MockArm()
     if pose:
         arm.move_pose(pose)
-    return JogSession(arm, MockGripper(), WS, speed_mm_s=50, points_file=tmp_path / "p.yaml")
+    return JogSession(arm, MockGripper(), speed_mm_s=50, points_file=tmp_path / "p.yaml")
 
 
 def test_keys_step_in_base_frame(tmp_path):
@@ -26,19 +23,6 @@ def test_keys_step_in_base_frame(tmp_path):
     s.handle("f")
     s.handle("e")
     assert s.arm.tcp_pose() == [310, 5, 285, 180, 0, 15]
-
-
-def test_step_out_of_workspace_is_refused_and_arm_stays(tmp_path):
-    s = session(tmp_path, [300, 0, 398, 180, 0, 0])
-    assert "refused: z 403" in s.handle("r")
-    assert s.arm.tcp_pose()[2] == 398
-
-
-def test_outside_the_workspace_status_says_so(tmp_path):
-    s = session(tmp_path, [540, -124, 622, -89, 69, 143])
-    assert "outside the workspace" in s.status()
-    s.handle("f")
-    assert s.arm.tcp_pose()[2] == 617
 
 
 def test_gripper_keys(tmp_path):

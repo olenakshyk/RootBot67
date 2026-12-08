@@ -74,8 +74,7 @@ class Arm(Protocol):
         ...
 
     def move_pose(self, pose: list[float], speed_mm_s: float | None = None) -> None:
-        """Лінійний рух кінця руки в позу x, y, z, roll, pitch, yaw; повертається, коли стала.
-        Межі робочої зони перевіряє викликач (robot/workspace.py)."""
+        """Лінійний рух кінця руки в позу x, y, z, roll, pitch, yaw; повертається, коли стала."""
         ...
 
 
