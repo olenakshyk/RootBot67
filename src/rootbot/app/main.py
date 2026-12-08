@@ -97,6 +97,9 @@ def main(argv: list[str] | None = None) -> int:
         camera = create_with_retry("camera", lambda: create_camera(cfg), cfg)
         arm = create_with_retry("arm", lambda: create_arm(cfg), cfg)
         gripper = create_with_retry("gripper", lambda: create_connected_gripper(cfg), cfg)
+        manipulator = create_with_retry(
+            "Manipulator", lambda: create_manipulator(cfg, arm, gripper), cfg
+        )
         # debug: кадри сканера — у теку поруч із логом (logs/<час>/), щоб розбирати помилки
         debug = cfg["logging"]["level"].lower() == "debug"
         frames_dir = log_file.with_suffix("") if debug else None
@@ -106,11 +109,6 @@ def main(argv: list[str] | None = None) -> int:
         board = create_with_retry("board", lambda: create_board(cfg), cfg)
         model = create_with_retry(
             "PieceDetectorModel", lambda: create_piece_detector_model(cfg), cfg
-        )
-        manipulator = create_with_retry(
-            "Manipulator",
-            lambda: create_manipulator(cfg, arm, gripper, camera=camera, model=model),
-            cfg,
         )
         detector = create_with_retry("Detector", lambda: create_detector(cfg, board, model), cfg)
         planner = create_with_retry("MovePlanner", lambda: create_move_planner(cfg, board), cfg)

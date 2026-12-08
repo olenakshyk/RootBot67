@@ -46,7 +46,7 @@ from rootbot.vision.board_pose import (
 )
 from rootbot.vision.camera import ScanFrame
 from rootbot.vision.observation import BoardObservation, RecheckReason, RecheckRequest
-from rootbot.vision.piece_detector_model import PieceDetectorModel
+from rootbot.vision.piece_detector_model import PieceBox, PieceDetectorModel
 
 log = logging.getLogger(__name__)
 
@@ -111,6 +111,7 @@ class Detector:
         clearing_margin: float,
         mask_mm_per_px: float,
         max_pose_spread_mm: float,
+        finger_zone: tuple[float, float, float, float] | None = None,
     ) -> None:
         self.board = board
         self.board_detector = board_detector
@@ -123,6 +124,9 @@ class Detector:
         self.clearing_margin = clearing_margin
         self.mask_mm_per_px = mask_mm_per_px
         self.max_pose_spread_mm = max_pose_spread_mm
+        # частки кадру x0, x1, y0, y1, де пальці гріппера (камера на руці): модель бачить
+        # фігурки й у них, тож рамки з центром тут відкидаються; None — не відкидати
+        self.finger_zone = finger_zone
         self._target = self.board_mask()  # що треба побачити в поточному огляді
         self._views: list[View] = []  # кадри поточного огляду
         # detect() уже був: refine() дозволено, add_frames() почне новий огляд
@@ -258,7 +262,10 @@ class Detector:
         boxes = self.model.detect([v.frame.image for v in views])
         located = []
         for i, (v, frame_boxes) in enumerate(zip(views, boxes, strict=True)):
+            h, w = v.frame.image.shape[:2]
             for box in frame_boxes:
+                if self._on_fingers(box, w, h):
+                    continue
                 if box.faction is None or box.confidence < self.min_confidence:
                     continue  # нічиє (кубик) — не фігурка на галявині
                 if box.kind not in ON_CLEARINGS:
@@ -270,6 +277,14 @@ class Detector:
                         _Located(i, clearing, box.faction, box.kind, point, box.confidence)
                     )
         return located
+
+    def _on_fingers(self, box: PieceBox, w: int, h: int) -> bool:
+        """Центр рамки в зоні пальців гріппера (vision.finger_zone)."""
+        if self.finger_zone is None:
+            return False
+        x0, x1, y0, y1 = self.finger_zone
+        cx, cy = (box.x1 + box.x2) / 2 / w, (box.y1 + box.y2) / 2 / h
+        return x0 <= cx <= x1 and y0 <= cy <= y1
 
     def _clearing_at(self, point: BoardPoint) -> ClearingId | None:
         """Найближча до точки галявина; None — точка поза дошкою."""
@@ -363,4 +378,5 @@ def create_detector(cfg: dict, board: Board, model: PieceDetectorModel) -> Detec
         clearing_margin=v["clearing_margin"],
         mask_mm_per_px=v["mask_mm_per_px"],
         max_pose_spread_mm=v["board_pose"]["max_spread_mm"],
+        finger_zone=tuple(v["finger_zone"]) if v.get("finger_zone") else None,
     )
