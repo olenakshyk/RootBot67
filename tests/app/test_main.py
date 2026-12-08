@@ -95,7 +95,7 @@ class StuckArm:
 @pytest.mark.parametrize("action", ["home", "stop"])
 def test_arm_failure_at_exit_is_reported(action):
     server = OperatorServer(die_max=6)
-    main_mod.arm_or_report(StuckArm(), action, server)
+    main_mod.arm_or_report(getattr(StuckArm(), action), server)
     assert server.current_state().error == f"arm {action} failed: arm stuck"
 
 
@@ -233,7 +233,7 @@ def test_gripper_open_failure_at_exit_is_reported(caplog):
 
 
 def test_gripper_failure_at_exit_keeps_fatal_exit_code(tmp_path, monkeypatch):
-    gripper = RecordingGripper(fail=(f"set_position {main_mod.GRIPPER_OPEN}", "disconnect"))
+    gripper = RecordingGripper(fail=("disconnect",))
     monkeypatch.setattr(main_mod, "create_gripper", lambda cfg: gripper)
 
     def broken_planner(cfg, board):
@@ -241,4 +241,21 @@ def test_gripper_failure_at_exit_keeps_fatal_exit_code(tmp_path, monkeypatch):
 
     monkeypatch.setattr(main_mod, "create_move_planner", broken_planner)
     assert main_mod.main(["--config", str(_config(tmp_path))]) == 1
-    assert gripper.calls == ["connect", f"set_position {main_mod.GRIPPER_OPEN}", "disconnect"]
+    assert gripper.calls == ["connect", "disconnect"]  # помилка: гріппер не відкриваємо
+
+
+@pytest.mark.parametrize("error", [KeyboardInterrupt(), FatalError("camera lost")])
+def test_ctrl_c_and_fatal_error_do_not_open_the_gripper(tmp_path, monkeypatch, error):
+    gripper = RecordingGripper()
+    monkeypatch.setattr(main_mod, "create_gripper", lambda cfg: gripper)
+    _run_main(tmp_path, monkeypatch, _raise(error))
+    assert gripper.calls == ["connect", "disconnect"]
+
+
+def test_gripper_stays_closed_when_home_fails(tmp_path, monkeypatch):
+    gripper = RecordingGripper()
+    monkeypatch.setattr(main_mod, "create_gripper", lambda cfg: gripper)
+    monkeypatch.setattr(main_mod, "create_arm", lambda cfg: StuckArm())
+    monkeypatch.setattr(main_mod.Orchestrator, "run", lambda self: None)
+    assert main_mod.main(["--config", str(_config(tmp_path))]) == 0
+    assert gripper.calls == ["connect", "disconnect"]

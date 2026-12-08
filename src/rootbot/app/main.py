@@ -29,7 +29,7 @@ import time
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
-from typing import Literal, TypeVar
+from typing import TypeVar
 
 from rootbot.app.move_planner import create_move_planner
 from rootbot.app.operator_ui import OperatorServer, create_operator_server
@@ -37,7 +37,7 @@ from rootbot.app.orchestrator import Orchestrator
 from rootbot.common.errors import FatalError, TemporaryError
 from rootbot.config import ROOT, load_config
 from rootbot.game.board import create_board
-from rootbot.robot.arm import Arm, create_arm
+from rootbot.robot.arm import create_arm
 from rootbot.robot.gripper import Gripper, create_gripper
 from rootbot.robot.manipulator import create_manipulator
 from rootbot.robot.scan import create_scanner
@@ -134,10 +134,11 @@ def main(argv: list[str] | None = None) -> int:
         log.info("===KeyboardInterrupt(Ctrl+C)===")
         return 130
     finally:
-        if arm is not None:
-            arm_or_report(arm, "home" if finished else "stop", server)
+        # Ctrl+C чи помилка: рука стає на місці, гріппер не чіпаємо (інакше фігурка впаде там,
+        # де рука стала), лише від'єднуємо; відкриваємо його лише після home
+        at_home = arm is not None and arm_or_report(arm.home if finished else arm.stop, server)
         if gripper is not None:
-            release_or_report(gripper, server)
+            release_or_report(gripper, server, open_first=finished and at_home)
         log.info("===END===")
 
 
@@ -148,23 +149,27 @@ def create_connected_gripper(cfg: dict) -> Gripper:
     return gripper
 
 
-def arm_or_report(arm: Arm, action: Literal["home", "stop"], server: OperatorServer | None) -> None:
-    """Остання дія руки (home або stop); збій руки лише в лозі й у статусі, код виходу не
-    змінюється."""
+def arm_or_report(action: Callable[[], None], server: OperatorServer | None) -> bool:
+    """Остання дія руки (arm.home або arm.stop); збій руки лише в лозі й у статусі, код виходу
+    не змінюється. True, якщо дія вдалась."""
+    name = action.__name__
     try:
-        getattr(arm, action)()
+        action()
     except Exception as e:
-        log.exception(f"arm {action} failed")
+        log.exception(f"arm {name} failed")
         if server is not None:
-            server.set_status(error=f"arm {action} failed: {e}")
+            server.set_status(error=f"arm {name} failed: {e}")
+        return False
+    return True
 
 
-def release_or_report(gripper: Gripper, server: OperatorServer | None) -> None:
-    """Гріппер наприкінці відкривається й від'єднується; кожен збій лише в лозі й у статусі."""
-    steps = (
-        ("gripper open", lambda: gripper.set_position(GRIPPER_OPEN)),
-        ("gripper disconnect", gripper.disconnect),
-    )
+def release_or_report(
+    gripper: Gripper, server: OperatorServer | None, open_first: bool = True
+) -> None:
+    """Гріппер наприкінці від'єднується; відкривається перед цим лише при open_first (рука вже
+    в home). Кожен збій лише в лозі й у статусі."""
+    steps = (("gripper open", lambda: gripper.set_position(GRIPPER_OPEN)),) if open_first else ()
+    steps += (("gripper disconnect", gripper.disconnect),)
     for what, step in steps:
         try:
             step()
