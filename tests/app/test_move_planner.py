@@ -1,35 +1,71 @@
 """MovePlanner: яких котів брати й куди ставити (вільне місце — за картою колізій)."""
 
 import math
+from dataclasses import asdict
 from pathlib import Path
+
+import pytest
 
 from rootbot.app.collisions.collision_service import CollisionService
 from rootbot.app.collisions.grasp_planner import GraspPlanner
 from rootbot.app.collisions.gripper_fingers import FingerGeometry
 from rootbot.app.collisions.piece_on_map import PieceOnMap
-from rootbot.app.move_planner import MovePlanner
+from rootbot.app.move_planner import ClearingNeedsScan, MovePlanner, create_move_planner
+from rootbot.common.errors import FatalError
 from rootbot.common.types import BoardPoint, ClearingId, Faction, PieceKind
 from rootbot.game.actions import Move, Recruit
 from rootbot.game.board import load_board
 from rootbot.game.state import BOT
-from rootbot.robot.manipulator import SUPPLY
+from rootbot.robot.manipulator import SUPPLY, PieceMoveTask
 from rootbot.vision.observation import BoardObservation, PiecePosition
 
 AUTUMN = Path(__file__).resolve().parents[2] / "config" / "maps" / "autumn.yaml"
 C1, C2 = ClearingId(1), ClearingId(2)
+BOARD_MM = (570.0, 440.0)
 FINGERS = FingerGeometry(tip_width_mm=18, tip_thickness_mm=22, max_opening_mm=70)
 MARGIN = 3
+MATCH_MM = 15
 GRASP = GraspPlanner(CollisionService(), FINGERS, MARGIN)
+PACK_STEP_MM = 20  # сітка фігурок, щільніша за кота: між ними кіт не вміщається
 
 
 def warriors(*points):
     return [PiecePosition(PieceKind.WARRIOR, point) for point in points]
 
 
+def observation(positions, keeps=None):
+    """Огляд галявин з positions і keeps: positions — точки воїнів по фракціях, keeps — точки
+    Keep (фігурка бота)."""
+    keeps = keeps or {}
+    seen = {}
+    for c in set(positions) | set(keeps):
+        here = {faction: warriors(*points) for faction, points in positions.get(c, {}).items()}
+        keep = [PiecePosition(PieceKind.KEEP, q) for q in keeps.get(c, [])]
+        if keep:
+            here[BOT] = here.get(BOT, []) + keep
+        seen[c] = here
+    return BoardObservation(positions=seen)
+
+
 def planner(positions=None):
-    p = MovePlanner(load_board(AUTUMN), [], (570.0, 440.0), FINGERS, MARGIN)
-    p.process(BoardObservation(positions=positions or {}))
+    p = MovePlanner(load_board(AUTUMN), BOARD_MM, [], FINGERS, MARGIN, MATCH_MM)
+    p.process(observation(positions or {}))
     return p
+
+
+def on_map(p):
+    """Центри всіх фігурок карти колізій планувальника."""
+    return [piece.center for piece in p.map.pieces]
+
+
+def lands_free(p, point):
+    """Кіт у point не перекриває жодної фігурки карти, і пальці схвату до нього опускаються."""
+    cat = PieceOnMap(PieceKind.WARRIOR, point, None)
+    return (
+        cat not in p.map.pieces
+        and GRASP.fits(p.map, cat)
+        and GRASP.grasp_yaw(p.map, cat) is not None
+    )
 
 
 def overlap(a, b):
@@ -41,22 +77,136 @@ def overlap(a, b):
 
 def test_takes_known_bot_positions_first():
     cat = BoardPoint(100, 100)
-    p = planner({C1: {BOT: warriors(cat)}})
+    p = planner({C1: {BOT: [cat]}, C2: {}})
     assert p.move(Move(C1, C2, 1))[0].source == cat
 
 
 def test_bot_building_is_not_taken_as_a_cat():
     building, cat = BoardPoint(100, 100), BoardPoint(140, 100)
-    p = planner({C1: {BOT: [PiecePosition(PieceKind.BUILDING, building), *warriors(cat)]}})
+    p = planner({C2: {}})
+    here = {BOT: [PiecePosition(PieceKind.BUILDING, building), *warriors(cat)]}
+    p.process(BoardObservation(positions={C1: here}))
     assert p.move(Move(C1, C2, 1))[0].source == cat
+
+
+def test_full_scan_keeps_unseen_clearings():
+    old_c1, old_c2, new_c2 = BoardPoint(50, 50), BoardPoint(310, 40), BoardPoint(320, 45)
+    p = planner({C1: {BOT: [old_c1]}, C2: {BOT: [old_c2]}})
+    p.process(observation({C2: {BOT: [new_c2]}}))
+    assert p.remove(C1, 1)[0].source == old_c1
+    assert p.remove(C2, 1)[0].source == new_c2
+
+
+def test_full_scan_keeps_planned_spots_of_unseen_clearings():
+    p = planner({C1: {}})
+    task = p.recruit(Recruit(C1, 1))[0]
+    p.done(task)
+    p.process(observation({C2: {}}))
+    assert p.remove(C1, 1)[0].source == task.target
+
+
+def test_take_without_known_position_raises():
+    p = planner({C1: {BOT: [BoardPoint(50, 50)]}, C2: {}})
+    with pytest.raises(ClearingNeedsScan) as error:
+        p.move(Move(C1, C2, 2))
+    assert error.value.clearing == C1
+    with pytest.raises(ClearingNeedsScan) as error:
+        p.remove(C2, 1)
+    assert error.value.clearing == C2
+
+
+def test_put_on_unscanned_clearing_raises():
+    p = planner({C1: {BOT: [BoardPoint(50, 50)]}})
+    with pytest.raises(ClearingNeedsScan) as error:
+        p.recruit(Recruit(C2, 1))
+    assert error.value.clearing == C2
+    with pytest.raises(ClearingNeedsScan):
+        p.free_spot(C2)
+
+
+def test_move_to_unscanned_clearing_changes_nothing():
+    cat = BoardPoint(50, 50)
+    p = planner({C1: {BOT: [cat]}})
+    with pytest.raises(ClearingNeedsScan) as error:
+        p.move(Move(C1, C2, 1))
+    assert error.value.clearing == C2
+    assert p.bot_positions == {C1: [cat]} and on_map(p) == [cat] and p.goals == []
+
+
+def test_planning_keeps_picture_until_done():
+    cat = BoardPoint(50, 50)
+    p = planner({C1: {BOT: [cat]}, C2: {}})
+    tasks = p.move(Move(C1, C2, 1))
+    assert p.goals == tasks
+    assert p.bot_positions == {C1: [cat], C2: []} and on_map(p) == [cat]
+    p.done(tasks[0])
+    target = tasks[0].target
+    assert p.goals == []
+    assert p.bot_positions == {C1: [], C2: [target]} and on_map(p) == [target]
+
+
+def test_pending_source_is_not_taken_again():
+    cats = [BoardPoint(50, 50), BoardPoint(90, 50)]
+    p = planner({C1: {BOT: cats}, C2: {}})
+    first = p.move(Move(C1, C2, 1))[0]
+    second = p.remove(C1, 1)[0]
+    assert {first.source, second.source} == set(cats)
+    with pytest.raises(ClearingNeedsScan):
+        p.move(Move(C1, C2, 1))
+
+
+def test_pending_targets_stay_taken_across_calls():
+    p = planner({C2: {}})
+    first = p.recruit(Recruit(C2, 1))[0].target
+    second = p.recruit(Recruit(C2, 1))[0].target
+    assert not overlap(second, first)
+
+
+def test_drop_goals_forgets_pending_moves():
+    p = planner({C1: {}})
+    p.recruit(Recruit(C1, 1))
+    p.drop_goals()
+    assert p.goals == [] and p.free_spot(C1) == p.board[C1].center
+
+
+def test_shifted_pending_source_is_matched():
+    cat, shifted = BoardPoint(50, 50), BoardPoint(53, 48)
+    p = planner({C1: {BOT: [cat]}, C2: {}})
+    task = p.move(Move(C1, C2, 1))[0]
+    p.process(observation({C1: {BOT: [shifted]}}))
+    with pytest.raises(ClearingNeedsScan):
+        p.remove(C1, 1)
+    p.done(task)
+    assert p.bot_positions[C1] == [] and on_map(p) == [task.target]
+    assert p.bot_positions[C2] == [task.target]
+
+
+def test_score_goal_is_done():
+    track = [[10.0 * i, 400.0] for i in range(31)]
+    p = create_move_planner(config(track), load_board(AUTUMN))
+    task = p.score(3, 5)[0]
+    assert p.goals == [task]
+    p.done(task)
+    assert p.goals == []
+
+
+def test_done_with_unknown_task_raises():
+    p = planner({C1: {}})
+    with pytest.raises(ValueError):
+        p.done(PieceMoveTask(SUPPLY, p.board[C1].center))
+
+
+def test_clearing_seen_empty_is_known():
+    p = planner({C2: {}})
+    assert len(p.recruit(Recruit(C2, 1))) == 1
 
 
 def test_free_spot_avoids_other_pieces():
     p = planner()
     center = p.board[C2].center
-    p.process(BoardObservation(positions={C2: {Faction.EYRIE: warriors(center)}}))
+    p.process(observation({C2: {Faction.EYRIE: [center]}}))
     spot = p.free_spot(C2)
-    assert spot != center and GRASP.fits(p.map, PieceOnMap(PieceKind.WARRIOR, spot, None))
+    assert spot != center and lands_free(p, spot)
 
 
 def test_free_spot_leaves_room_for_the_fingers():
@@ -66,16 +216,69 @@ def test_free_spot_leaves_room_for_the_fingers():
     p = planner()
     c = p.board[c5].center
     around = [BoardPoint(c.x + dx, c.y + dy) for dx, dy in ((30, 0), (-30, 0), (0, 30))]
-    p.process(BoardObservation(positions={c5: {Faction.EYRIE: warriors(*around)}}))
+    p.process(observation({c5: {Faction.EYRIE: around}}))
     assert GRASP.fits(p.map, PieceOnMap(PieceKind.WARRIOR, c, None))
     spot = p.free_spot(c5)
-    cat = PieceOnMap(PieceKind.WARRIOR, spot, None)
-    assert spot != c
-    assert GRASP.fits(p.map, cat) and GRASP.grasp_yaw(p.map, cat) is not None
+    assert spot != c and lands_free(p, spot)
+
+
+def test_free_spot_avoids_keep():
+    p = planner()
+    keep = p.board[C2].center
+    p.process(observation({C2: {}}, keeps={C2: [keep]}))
+    targets = [t.target for t in p.recruit(Recruit(C2, 3))]
+    assert all(lands_free(p, t) for t in targets)
+
+
+def test_free_spot_avoids_enemy_and_keep():
+    p = planner()
+    c = p.board[C2].center
+    keep, enemy = BoardPoint(c.x + 10, c.y), BoardPoint(c.x - 15, c.y + 10)
+    p.process(observation({C2: {Faction.EYRIE: [enemy]}}, keeps={C2: [keep]}))
+    assert lands_free(p, p.free_spot(C2))
+
+
+def clearance(point, others):
+    return min(math.dist((point.x, point.y), (q.x, q.y)) for q in others)
+
+
+def packed(center, reach):
+    n = math.ceil(reach / PACK_STEP_MM)
+    nodes = (
+        BoardPoint(center.x + i * PACK_STEP_MM, center.y + j * PACK_STEP_MM)
+        for i in range(-n, n + 1)
+        for j in range(-n, n + 1)
+    )
+    return [q for q in nodes if math.dist((q.x, q.y), (center.x, center.y)) <= reach]
+
+
+def test_packed_clearing_gives_spot_just_outside_it():
+    p = planner()
+    c = p.board[C2]
+    p.process(observation({C2: {Faction.EYRIE: packed(c.center, c.radius_mm)}}))
+    spot = p.free_spot(C2)
+    own = math.dist((spot.x, spot.y), (c.center.x, c.center.y))
+    assert own > c.radius_mm and lands_free(p, spot)
+    assert 0 <= spot.x <= BOARD_MM[0] and 0 <= spot.y <= BOARD_MM[1]
+    for other in p.board.clearings.values():
+        if other.id != C2:
+            assert own < math.dist((spot.x, spot.y), (other.center.x, other.center.y))
+
+
+def test_packed_surroundings_give_least_crowded_spot():
+    """Фігурки щільно до 200 мм від центру: це вся частина дошки, найближча до галявини 2."""
+    p = planner()
+    c = p.board[C2]
+    pieces = packed(c.center, 200)
+    p.process(observation({C2: {Faction.EYRIE: pieces}}))
+    spot = p.free_spot(C2)
+    assert spot != c.center and not lands_free(p, spot)
+    assert clearance(c.center, pieces) < clearance(spot, pieces)
+    assert math.dist((spot.x, spot.y), (c.center.x, c.center.y)) <= c.radius_mm
 
 
 def test_placed_pieces_take_space():
-    p = planner()
+    p = planner({C2: {}})
     targets = [t.target for t in p.recruit(Recruit(C2, 3))]
     c = p.board[C2]
     for i, t in enumerate(targets):
@@ -84,12 +287,46 @@ def test_placed_pieces_take_space():
 
 
 def test_taken_place_becomes_free():
-    p = planner()
+    p = planner({C1: {}})
     center = p.board[C1].center
-    p.recruit(Recruit(C1, 1))  # кіт у центр
-    p.remove(C1, 1)  # забрали в запас
+    p.done(p.recruit(Recruit(C1, 1))[0])  # кіт у центр
+    p.done(p.remove(C1, 1)[0])  # забрали в запас
     assert p.free_spot(C1) == center
 
 
 def test_recruit_comes_from_supply():
-    assert planner().recruit(Recruit(C1, 1))[0].source == SUPPLY
+    assert planner({C1: {}}).recruit(Recruit(C1, 1))[0].source == SUPPLY
+
+
+def config(score_track):
+    board = {"size_mm": list(BOARD_MM), "score_track_mm": score_track}
+    robot = {
+        "gripper": "mock",
+        "gripper_fingers": {"mock": asdict(FINGERS)},
+        "grasp_margin_mm": MARGIN,
+    }
+    return {
+        "board": board,
+        "game": {"win_points": 30},
+        "robot": robot,
+        "vision": {"merge_mm": MATCH_MM},
+    }
+
+
+@pytest.mark.parametrize("score_track", [[], None])
+def test_no_score_track_leaves_token_in_place(score_track):
+    p = create_move_planner(config(score_track), load_board(AUTUMN))
+    assert p.score(3, 5) == []
+
+
+def test_full_score_track_moves_token():
+    track = [[10.0 * i, 400.0] for i in range(31)]
+    p = create_move_planner(config(track), load_board(AUTUMN))
+    task = p.score(3, 5)[0]
+    assert (task.source, task.target) == (BoardPoint(30, 400), BoardPoint(50, 400))
+
+
+def test_short_score_track_is_fatal():
+    track = [[10.0 * i, 400.0] for i in range(20)]
+    with pytest.raises(FatalError):
+        create_move_planner(config(track), load_board(AUTUMN))
