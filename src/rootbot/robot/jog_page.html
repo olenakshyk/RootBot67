@@ -28,7 +28,6 @@
   .pose { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; text-align: center; }
   .pose b { display: block; font-size: 22px; font-variant-numeric: tabular-nums; }
   .pose span { font-size: 12px; color: var(--muted); }
-  #outside { display: none; margin-top: 8px; color: var(--warn); font-size: 14px; font-weight: 600; }
   .seg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
   .seg button { height: 44px; border-radius: 10px; border: 1px solid var(--line); background: #fff;
                 font-size: 16px; color: var(--ink); }
@@ -67,7 +66,6 @@
       <div><b id="pyaw">-</b><span>yaw °</span></div>
     </div>
     <div id="floor" class="hint"></div>
-    <div id="outside">Outside the workspace: only moves back toward it are allowed.</div>
   </section>
 
   <section class="card" id="tcard" style="display:none">
@@ -141,10 +139,8 @@ function show(s) {
   const [x, y, z, , , yaw] = s.pose;
   $("px").textContent = x.toFixed(1); $("py").textContent = y.toFixed(1);
   $("pz").textContent = z.toFixed(1); $("pyaw").textContent = yaw.toFixed(1);
-  $("outside").style.display = s.outside ? "block" : "none";
   $("floor").textContent = (s.floor == null ? "Floor: not set yet (set after calibration)"
-                                            : `Floor: Z ≥ ${s.floor.toFixed(1)} mm, never lower`)
-    + (s.guard ? `. Below Z ${s.guard[0]} the gripper closes only to ${s.guard[1]}` : "");
+                                            : `Floor: Z ≥ ${s.floor.toFixed(1)} mm, never lower`);
   $("resume").style.display = s.stopped ? "block" : "none";
   document.body.classList.toggle("busy", s.busy);
   document.body.classList.toggle("free", s.freedrive);
@@ -164,10 +160,9 @@ function show(s) {
   if (s.message) { msg.textContent = s.message; msg.className = s.message.startsWith("error") || s.stopped ? "err" : ""; }
 }
 
-async function call(path, body, method = "POST") {
+async function call(path, method = "POST", query = "") {
   try {
-    const r = await fetch(`/api/${path}?k=${encodeURIComponent(K)}`, {
-      method, headers: {"Content-Type": "application/json"}, body: body ? JSON.stringify(body) : undefined });
+    const r = await fetch(`/api/${path}?k=${encodeURIComponent(K)}${query}`, {method});
     const data = await r.json();
     if (!r.ok) { msg.textContent = data.detail || `error ${r.status}`; msg.className = "err"; return null; }
     show(data); return data;
@@ -177,11 +172,11 @@ async function call(path, body, method = "POST") {
 $("stop").onclick = () => call("stop");
 $("safe").onclick = () => call("safe_height");
 $("resume").onclick = () => call("resume");
-document.querySelectorAll("[data-move]").forEach(b => b.onclick = () => call("move", {key: b.dataset.move}));
-document.querySelectorAll("[data-step]").forEach(b => b.onclick = () => call("step", {key: b.dataset.step}));
-document.querySelectorAll("[data-grip]").forEach(b => b.onclick = () => call("gripper", {value: Number(b.dataset.grip)}));
+document.querySelectorAll("[data-move]").forEach(b => b.onclick = () => call(`move/${b.dataset.move}`));
+document.querySelectorAll("[data-step]").forEach(b => b.onclick = () => call(`step/${b.dataset.step}`));
+document.querySelectorAll("[data-grip]").forEach(b => b.onclick = () => call(`gripper/${Number(b.dataset.grip)}`));
 $("gval").oninput = () => $("gshow").textContent = Number($("gval").value).toFixed(2);
-$("gset").onclick = () => call("gripper", {value: Number($("gval").value)});
+$("gset").onclick = () => call(`gripper/${Number($("gval").value)}`);
 let armed = null;
 $("down").onclick = () => {
   if (!armed) {
@@ -200,7 +195,7 @@ $("free").onclick = () => {
     return;
   }
   clearTimeout(freeArmed); freeArmed = null; $("free").classList.remove("armed"); $("free").textContent = "Free the arm";
-  call("freedrive", {value: 1});
+  call("freedrive", "POST", "&on=true");
 };
 let goArmed = null;
 function goTap(b) {
@@ -211,12 +206,12 @@ function goTap(b) {
     return;
   }
   goArmed = null; b.style.background = ""; b.textContent = "Go";
-  call("go_target", {value: Number(b.dataset.i)});
+  call(`go_target/${Number(b.dataset.i)}`);
 }
-$("lock").onclick = () => call("freedrive", {value: 0});
-$("psave").onclick = () => { const n = $("pname").value.trim(); if (n) call("save", {name: n}).then(d => { if (d) $("pname").value = ""; }); };
-setInterval(() => call("state", null, "GET"), 1000);
-call("state", null, "GET");
+$("lock").onclick = () => call("freedrive", "POST", "&on=false");
+$("psave").onclick = () => { const n = $("pname").value.trim(); if (n) call(`save/${encodeURIComponent(n)}`).then(d => { if (d) $("pname").value = ""; }); };
+setInterval(() => call("state", "GET"), 1000);
+call("state", "GET");
 </script>
 </body>
 </html>
