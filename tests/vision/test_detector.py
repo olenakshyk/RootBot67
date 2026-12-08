@@ -113,6 +113,17 @@ def test_counts_and_positions_by_clearing():
     assert recheck is None
 
 
+def test_boxes_on_the_gripper_fingers_are_dropped():
+    on_fingers, free = box_at(near(C1)), box_at(near(C1, 20))
+    d = detector([view()], [[on_fingers, free]])
+    w, h = 600, 600  # кадр, на якому центр on_fingers у зоні пальців, а free — ні
+    cx, cy = (on_fingers.x1 + on_fingers.x2) / 2 / w, (on_fingers.y1 + on_fingers.y2) / 2 / h
+    d.finger_zone = (cx - 0.01, cx + 0.01, cy - 0.01, cy + 0.01)
+    d.add_frames([ScanFrame(np.zeros((h, w, 3), dtype=np.uint8))])
+    obs, _ = d.detect()
+    assert obs.pieces[C1][BOT].warriors == 1
+
+
 def test_piece_just_outside_the_circle_goes_to_the_nearest_clearing():
     edge = near(C1, BOARD[C1].radius_mm + 3)
     obs, _ = scan_and_detect(detector([view()], [[box_at(edge)]]))

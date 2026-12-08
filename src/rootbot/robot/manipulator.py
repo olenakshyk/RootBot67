@@ -2,44 +2,45 @@
 
 Зовнішній опис: docs/architecture.md -> robot -> Manipulator.
 
-Вхід — задача PieceMoveTask: звідки взяти й куди поставити одну фігурку (мм дошки або запас).
+Вхід — задача PieceMoveTask (звідки взяти й куди поставити, мм дошки) і поза дошки в системі
+основи з останнього огляду (BoardObservation.board_pose, Orchestrator). Камери Manipulator не
+знає: де дошка й фігурки, каже Detector, а точки дошки -> основа робота —
+transforms.board_point_to_pos_in_base.
 
-Режим — robot.manipulator:
-- log: лише пише задачу в лог, рука й гріппер не рухаються (симуляція, тести, рука ще не
-  відкалібрована);
-- camera: захват за камерою (robot/visual_pick.py). Де дошка, рука знаходить сама: перед першим
-  перенесенням дивиться на дошку з поз robot.board_looks_mm і знаходить її за малюнком
-  (VisualPicker.locate_board); так точки дошки стають точками бази робота. Запас — слоти
-  supply.slots_mm. Перед рухом обидві точки перевіряються в робочій зоні (robot.workspace_mm). Над
-  source рука дивиться камерою, знаходить там фігурку бота, бере її й ставить у target. Невдача —
-  PickError: Orchestrator повторює крок, потім кличе людину.
+Кроки: відкрити гріппер -> угору на безпечну висоту (robot.heights_mm.safe над дошкою), над
+source -> вниз до approach, повільно до grasp -> закрити до robot.grasp.close_position виду
+фігурки -> угору -> перевірити, що щось узяли -> над target -> вниз до release -> відкрити ->
+угору.
 
-Запас: на старті гри заповнені перші supply.start_count слотів supply.slots_mm (за правилами 14:
-25 воїнів мінус 11 на мапі); береться з останнього заповненого слоту, кладеться в перший вільний.
-Облік змінюється лише після вдалого перенесення.
+Висоти — кінчиків пальців над площиною дошки; TCP вище на robot.tool_length_mm. Нижче підлоги
+(robot.floor_z_mm) рука не їде ніколи: це перевіряє сама рука, а тут висота захвату обрізається
+до підлоги. Без robot.floor_z_mm справжня рука не стартує (create_manipulator).
+
+robot.mock: true — рухи лише в лозі (MockArm), поза дошки й захват не потрібні.
+
+Запас (SUPPLY) поки не переноситься: його точку має дати камера, як для галявини (Detector бачить
+планшет фракції, MovePlanner обирає кота й вільне місце), тоді задача прийде з двома точками.
 """
 
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal
+from dataclasses import dataclass, field
+from typing import Literal
 
 from rootbot.common.errors import FatalError
-from rootbot.common.types import BoardPoint, Faction
-from rootbot.config import ROOT
+from rootbot.common.types import BoardPoint, PieceKind, Pose
 from rootbot.robot.arm import Arm
 from rootbot.robot.gripper import Gripper
-
-if TYPE_CHECKING:
-    from rootbot.robot.transforms import BoardToRobot
-    from rootbot.robot.visual_pick import VisualPicker
+from rootbot.robot.transforms import board_point_to_pos_in_base
 
 log = logging.getLogger(__name__)
 
-SUPPLY: Literal["supply"] = "supply"  # запас на планшеті фракції бота (config supply)
+SUPPLY: Literal["supply"] = "supply"  # запас на планшеті фракції бота
 Location = BoardPoint | Literal["supply"]
-MODES = ("log", "camera")
+TOOL_DOWN = (180.0, 0.0)  # roll, pitch: інструмент дивиться вниз
+# robot.mock без пози дошки: дошка лежить кутом у початку основи (Z дошки — у стіл), рухи в лозі
+MOCK_BOARD_IN_BASE = Pose.from_xyz_rpy(0, 0, 0, 180, 0, 0)
 
 
 @dataclass(frozen=True)
@@ -48,133 +49,131 @@ class PieceMoveTask:
 
     source: Location  # звідки взяти: мм у системі дошки, або SUPPLY
     target: Location  # куди поставити: мм у системі дошки, або SUPPLY
+    kind: PieceKind = PieceKind.WARRIOR  # що переносимо: від цього, наскільки закривати гріппер
 
 
 class ManipulationError(RuntimeError):
-    """Задачу не можна виконати ще до руху: точка поза зоною, запас порожній чи повний."""
+    """Задачу не можна виконати ще до руху: поза дошки невідома, точка запасу невідома."""
+
+
+class PickError(RuntimeError):
+    """Гріппер закрився, але нічого не взяв."""
+
+
+@dataclass(frozen=True)
+class GraspSettings:
+    """robot.heights_mm, robot.tool_length_mm, robot.grasp."""
+
+    safe_mm: float  # переїзди: кінчики над дошкою
+    approach_mm: float  # звідси вниз повільно
+    grasp_mm: float  # кінчики при захваті
+    release_mm: float  # кінчики, коли відпускаємо
+    tool_length_mm: float  # кінчики пальців нижче TCP
+    open_position: float
+    close_position: dict[PieceKind, float] = field(default_factory=dict)
+    empty_below: float = 0.03  # закрився ближче за це до close_position: нічого не взяв
+    descend_speed_mm_s: float = 20.0
+
+    @classmethod
+    def from_cfg(cls, cfg: dict) -> GraspSettings:
+        r = cfg["robot"]
+        h, g = r["heights_mm"], r["grasp"]
+        return cls(
+            safe_mm=h["safe"],
+            approach_mm=h["approach"],
+            grasp_mm=h["grasp"],
+            release_mm=h["release"],
+            tool_length_mm=r["tool_length_mm"],
+            open_position=g["open_position"],
+            close_position={PieceKind(k): v for k, v in g["close_position"].items()},
+            empty_below=g["empty_below"],
+            descend_speed_mm_s=g["descend_speed_mm_s"],
+        )
 
 
 class Manipulator:
     def __init__(
-        self,
-        arm: Arm,
-        gripper: Gripper,
-        picker: VisualPicker | None = None,
-        board: BoardToRobot | None = None,
-        supply_slots: list[BoardPoint] | None = None,
-        supply_count: int | None = None,
-        board_looks: list[tuple[float, float]] | None = None,
+        self, arm: Arm, gripper: Gripper, settings: GraspSettings, mock: bool = False
     ) -> None:
-        """picker — None: режим log (лише лог). board — None: знайти дошку камерою з поз board_looks
-        (x, y бази) перед першим перенесенням. supply_count — скільки перших слотів заповнено на
-        старті (None — усі)."""
+        """mock (robot.mock): рухи лише в лозі (MockArm, MockGripper) — без пози дошки
+        береться MOCK_BOARD_IN_BASE, а «нічого не взяли» не перевіряється."""
         self.arm = arm
         self.gripper = gripper
-        self.picker = picker
-        self.board = board
-        self.board_looks = list(board_looks or [])
-        self.supply_slots = list(supply_slots or [])
-        n = len(self.supply_slots) if supply_count is None else supply_count
-        if not 0 <= n <= len(self.supply_slots):
-            raise ValueError(f"supply.start_count {n} does not fit {len(self.supply_slots)} slots")
-        self.supply_filled = [i < n for i in range(len(self.supply_slots))]
+        self.s = settings
+        self.mock = mock
 
-    def move(self, task: PieceMoveTask) -> None:
-        if self.picker is None:
-            log.info(f"Manipulator: {task.source} -> {task.target} (motion not implemented)")
+    def move(self, task: PieceMoveTask, board_in_base: Pose | None) -> None:
+        """Взяти фігурку в task.source і поставити в task.target. Усі перевірки — до руху."""
+        if board_in_base is None and self.mock:
+            board_in_base = MOCK_BOARD_IN_BASE
+        if board_in_base is None:
+            raise ManipulationError("board pose unknown: the last scan could not estimate it")
+        if SUPPLY in (task.source, task.target) and self.mock:
+            log.info(f"Manipulator (mock): {task.source} -> {task.target}, supply: only logged")
             return
-        if self.board is None:
-            self.locate_board()
-        take = self._supply_slot(take=True) if task.source == SUPPLY else None
-        put = self._supply_slot(take=False) if task.target == SUPPLY else None
-        source = self._xy(task.source, take)
-        target = self._xy(task.target, put)
-        self._check_reachable(source, "source")
-        self._check_reachable(target, "target")
-        message = self.picker.move_piece(source, target, Faction.MARQUISE_BOT)
-        if take is not None:
-            self.supply_filled[take] = False
-        if put is not None:
-            self.supply_filled[put] = True
-        log.info(f"Manipulator: {message}")
-
-    def locate_board(self) -> BoardToRobot:
-        """Знайти дошку камерою з поз board_looks; PickError, якщо дошку видно на замало кадрах."""
-        if not self.board_looks:
-            raise ManipulationError("robot.board_looks_mm is empty: no poses to find the board")
-        self.board = self.picker.locate_board(self.board_looks)
-        log.info(f"board found by camera, max error {self.board.max_residual_mm:.1f} mm")
-        return self.board
-
-    def _supply_slot(self, take: bool) -> int:
-        """Індекс слоту запасу: взяти — останній заповнений, покласти — перший вільний."""
-        if not self.supply_slots:
-            raise ManipulationError("supply.slots_mm is empty: the supply tray is not measured")
-        if take:
-            filled = [i for i, f in enumerate(self.supply_filled) if f]
-            if not filled:
-                raise ManipulationError("supply is empty: no warrior left in supply.slots_mm")
-            return filled[-1]
-        free = [i for i, f in enumerate(self.supply_filled) if not f]
-        if not free:
-            raise ManipulationError("supply is full: no free slot in supply.slots_mm")
-        return free[0]
-
-    def _xy(self, location: Location, slot: int | None) -> tuple[float, float]:
-        """Точка дошки або слот запасу -> x, y у базі робота, мм."""
-        point = self.supply_slots[slot] if slot is not None else location
-        return self.board.to_robot(point)
-
-    def _check_reachable(self, xy: tuple[float, float], what: str) -> None:
-        """Поза огляду над xy — у робочій зоні, ще до будь-якого руху."""
-        pose = [xy[0], xy[1], self.picker.look_z, 180.0, 0.0, self.picker.yaw]
-        reason = self.picker.workspace.refusal(self.arm.tcp_pose(), pose)
-        if reason:
-            raise ManipulationError(f"{what} ({xy[0]:.0f}, {xy[1]:.0f}) unreachable: {reason}")
-
-
-def create_manipulator(
-    cfg: dict, arm: Arm, gripper: Gripper, camera=None, model=None
-) -> Manipulator:
-    """Manipulator за config: robot.manipulator (log | camera). Для camera потрібні камера, модель
-    фігурок, калібрування камери (robot.camera_plane_file), пози огляду дошки (robot.board_looks_mm)
-    і robot.floor_z_mm, інакше FatalError одразу на старті."""
-    mode = cfg["robot"].get("manipulator", "log")
-    if mode not in MODES:
-        raise FatalError(f"robot.manipulator: unknown mode {mode!r}, expected one of {MODES}")
-    if mode == "log":
-        return Manipulator(arm, gripper)
-
-    from rootbot.robot.visual_pick import PickError, PickSettings, VisualPicker, load_plane
-    from rootbot.robot.workspace import create_workspace
-    from rootbot.vision.board_detector import create_board_detector
-
-    if camera is None or model is None:
-        raise FatalError("robot.manipulator: camera needs the camera and the piece model")
-    plane = load_plane(ROOT / cfg["robot"]["camera_plane_file"])
-    if plane is None:
-        raise FatalError("camera plane not calibrated: run calibrate_camera in jog_phone.py first")
-    looks = [tuple(xy) for xy in cfg["robot"].get("board_looks_mm") or []]
-    if not looks:
-        raise FatalError("robot.board_looks_mm is empty: set the poses to find the board from")
-    try:
-        picker = VisualPicker(
-            arm,
-            gripper,
-            camera,
-            model,
-            create_board_detector(cfg),
-            create_workspace(cfg),
-            PickSettings.from_cfg(cfg),
-            plane=plane,
+        if SUPPLY in (task.source, task.target):
+            raise ManipulationError(
+                "supply point unknown: it must come from the camera like a clearing point"
+            )
+        if task.kind not in self.s.close_position:
+            raise ManipulationError(f"robot.grasp.close_position has no {task.kind.value}")
+        assert isinstance(task.source, BoardPoint) and isinstance(task.target, BoardPoint)
+        held = self.pick(task.source, task.kind, board_in_base)
+        self.place(task.target, board_in_base)
+        log.info(
+            f"Manipulator: {task.kind.value} {task.source} -> {task.target} (gripper {held:.2f})"
         )
-    except PickError as e:
-        raise FatalError(str(e)) from e
-    supply = cfg.get("supply", {})
-    slots = [BoardPoint(x, y) for x, y in supply.get("slots_mm") or []]
-    count = supply.get("start_count")
-    if slots and count is not None and not 0 <= count <= len(slots):
-        raise FatalError(f"supply.start_count {count} does not fit {len(slots)} supply.slots_mm")
-    return Manipulator(
-        arm, gripper, picker, None, slots, count if slots else None, board_looks=looks
-    )
+
+    def pick(self, point: BoardPoint, kind: PieceKind, board_in_base: Pose) -> float:
+        """Взяти фігурку в точці дошки; позиція гріппера після закриття. PickError — нічого."""
+        close = self.s.close_position[kind]
+        self.gripper.set_position(self.s.open_position)
+        self._down_to(point, self.s.grasp_mm, board_in_base)
+        self.gripper.set_position(close)
+        held = self.gripper.get_position()
+        self._up(point, board_in_base)
+        if not self.mock and held <= close + self.s.empty_below:
+            raise PickError(f"nothing in the gripper (closed to {held:.3f}, target {close})")
+        return held
+
+    def place(self, point: BoardPoint, board_in_base: Pose) -> None:
+        """Поставити фігурку в точці дошки й відпустити."""
+        self._down_to(point, self.s.release_mm, board_in_base)
+        self.gripper.set_position(self.s.open_position)
+        self._up(point, board_in_base)
+
+    def _down_to(self, point: BoardPoint, height_mm: float, board_in_base: Pose) -> None:
+        """Угору (якщо нижче безпечної висоти) -> над точкою -> до approach -> повільно
+        до height_mm."""
+        here = self.arm.tcp_pose()
+        safe = self._pose(point, self.s.safe_mm, board_in_base)
+        if here[2] < safe[2]:
+            self.arm.move_pose([here[0], here[1], safe[2], *here[3:]])
+        self.arm.move_pose(safe)
+        self.arm.move_pose(self._pose(point, self.s.approach_mm, board_in_base))
+        target = self._pose(point, height_mm, board_in_base)
+        self.arm.move_pose(target, self.s.descend_speed_mm_s)
+
+    def _up(self, point: BoardPoint, board_in_base: Pose) -> None:
+        self.arm.move_pose(
+            self._pose(point, self.s.safe_mm, board_in_base), self.s.descend_speed_mm_s
+        )
+
+    def _pose(self, point: BoardPoint, height_mm: float, board_in_base: Pose) -> list[float]:
+        """Поза TCP, коли кінчики пальців на height_mm над точкою дошки; не нижче підлоги."""
+        x, y, z = board_point_to_pos_in_base(point, board_in_base, height_mm)
+        z += self.s.tool_length_mm
+        floor = self.arm.floor_z_mm
+        if floor is not None and z < floor:
+            log.info(f"Manipulator: z {z:.1f} below the floor, going to {floor:.1f} instead")
+            z = floor
+        return [x, y, z, *TOOL_DOWN, self.arm.tcp_pose()[5]]
+
+
+def create_manipulator(cfg: dict, arm: Arm, gripper: Gripper) -> Manipulator:
+    """Manipulator за config. Справжня рука без robot.floor_z_mm — FatalError на старті: без
+    підлоги захват міг би вдарити пальцями в дошку."""
+    r = cfg["robot"]
+    if not r.get("mock", False) and arm.floor_z_mm is None:
+        raise FatalError("robot.floor_z_mm is not set: measure the floor in jog_phone.py first")
+    return Manipulator(arm, gripper, GraspSettings.from_cfg(cfg), mock=r.get("mock", False))
