@@ -20,7 +20,6 @@ from rootbot.config import ROOT, load_config
 from rootbot.robot.arm import MockArm, create_arm
 from rootbot.robot.gripper import MockGripper, create_gripper
 from rootbot.robot.jog import HELP, JogSession
-from rootbot.robot.workspace import create_workspace
 
 
 def main() -> None:
@@ -39,7 +38,6 @@ def main() -> None:
     session = JogSession(
         arm,
         gripper,
-        create_workspace(cfg),
         speed_mm_s=r["debug_speed_mm_s"],
         points_file=ROOT / r["jog_points_file"],
     )
