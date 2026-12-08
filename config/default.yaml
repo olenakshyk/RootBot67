@@ -25,6 +25,7 @@ robot:
       tip_thickness_mm: null
       max_opening_mm: null
   grasp_margin_mm: 3         # gap between a fingertip and the piece it holds or its neighbours
+  plan_margin_mm: 4          # bigger gap when MovePlanner picks a free spot, so the Manipulator has room to grasp; >= grasp_margin_mm
   speed_mm_s: 100            # TCP speed during play
   debug_speed_mm_s: 50       # TCP speed when testing new motion code
   acc_mm_s2: 500

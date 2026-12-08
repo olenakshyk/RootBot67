@@ -19,8 +19,8 @@
 
 Рамка -> точка основи -> мм дошки -> найближча галявина (види ON_CLEARINGS, точки в межах дошки).
 Та сама фігурка з різних кадрів (фракція, вид, ближче за vision.merge_mm) — одна фігурка.
-Вид і точка кожної фігурки з `pieces` і Keep, по фракціях, — у `positions` (з них MovePlanner
-будує карту колізій).
+Вид і точка кожної фігурки з `pieces` і Keep, по фракціях, — у `positions` (з них Orchestrator
+будує карту дошки BoardMap).
 
 Поза дошки в системі основи: оцінка з кожного кадру (BoardPoseEstimator) ->
 get_final_pose_estimation один раз на detect() і заново на refine() -> BoardObservation.board_pose

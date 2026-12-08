@@ -175,7 +175,7 @@ def test_gripper_failure_at_exit_keeps_fatal_exit_code(tmp_path, monkeypatch):
     gripper = RecordingGripper(fail=(f"set_position {main_mod.GRIPPER_OPEN}", "disconnect"))
     monkeypatch.setattr(main_mod, "create_gripper", lambda cfg: gripper)
 
-    def broken_planner(cfg, board):
+    def broken_planner(cfg, board, board_map):
         raise FatalError("planner broken")
 
     monkeypatch.setattr(main_mod, "create_move_planner", broken_planner)

@@ -6,7 +6,8 @@ python -m rootbot.app.main
 Що робить:
 1. читає конфігурацію (config/default.yaml + config/local.yaml);
 2. створює компоненти: камера, рука, гріппер (одразу під'єднаний), Manipulator, Scanner, мапа,
-   PieceDetectorModel (раз: ваги й прогрів), Detector, MovePlanner, OperatorServer;
+   PieceDetectorModel (раз: ваги й прогрів), Detector, BoardMap (порожня карта дошки), MovePlanner,
+   OperatorServer;
 3. передає їх Orchestrator і запускає його;
 4. помилки створення: TemporaryError -> повтор (startup.retries),
    FatalError -> зупинка з повідомленням;
@@ -29,6 +30,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TypeVar
 
+from rootbot.app.collisions.board_map import create_board_map
 from rootbot.app.move_planner import create_move_planner
 from rootbot.app.operator_ui import OperatorServer, create_operator_server
 from rootbot.app.orchestrator import Orchestrator
@@ -108,13 +110,17 @@ def main(argv: list[str] | None = None) -> int:
             "PieceDetectorModel", lambda: create_piece_detector_model(cfg), cfg
         )
         detector = create_with_retry("Detector", lambda: create_detector(cfg, board, model), cfg)
-        planner = create_with_retry("MovePlanner", lambda: create_move_planner(cfg, board), cfg)
+        board_map = create_with_retry("BoardMap", lambda: create_board_map(cfg), cfg)
+        planner = create_with_retry(
+            "MovePlanner", lambda: create_move_planner(cfg, board, board_map), cfg
+        )
         server = create_with_retry("OperatorServer", lambda: create_operator_server(cfg), cfg)
         Orchestrator(
             arm=arm,
             scanner=scanner,
             detector=detector,
             board=board,
+            board_map=board_map,
             planner=planner,
             manipulator=manipulator,
             server=server,
