@@ -5,7 +5,7 @@
 
 Телефон має бути в тій самій Wi-Fi, що й ноутбук. Скрипт друкує посилання з кодом доступу:
 відкрити його на телефоні. Ctrl+C у терміналі: рука зупиняється, сервер закривається.
-Ті самі кроки, межі зони й збережені точки, що й у scripts/jog_robot.py (robot/jog.py).
+Логіка кроків і збережених точок: robot/jog.py; сторінку можна відкрити й у браузері ноутбука.
 """
 
 import argparse
@@ -17,10 +17,9 @@ import uvicorn
 
 from rootbot.config import ROOT, load_config
 from rootbot.robot.arm import MockArm, create_arm
-from rootbot.robot.gripper import MockGripper, create_gripper, guard_low_closing
+from rootbot.robot.gripper import MockGripper, create_gripper
 from rootbot.robot.jog import JogSession
 from rootbot.robot.jog_web import create_app
-from rootbot.robot.workspace import create_workspace
 
 PORT = 8001  # 8000 - API застосунку оператора
 
@@ -38,12 +37,14 @@ def main() -> None:
 
     cfg = load_config(a.config)
     r = cfg["robot"]
-    arm = MockArm() if a.mock else create_arm(cfg, clear_error=True)  # людина дивиться
-    gripper = guard_low_closing(MockGripper() if a.mock else create_gripper(cfg), arm, cfg)
+    if a.mock:  # підлога з config, щоб і на моку її перевіряти
+        arm = MockArm(lift_mm=r["lift_mm"], floor_z_mm=r["floor_z_mm"])
+    else:
+        arm = create_arm(cfg, clear_error=True)  # людина дивиться
+    gripper = MockGripper() if a.mock else create_gripper(cfg)
     session = JogSession(
         arm,
         gripper,
-        create_workspace(cfg),
         speed_mm_s=r["debug_speed_mm_s"],
         points_file=ROOT / r["jog_points_file"],
     )
