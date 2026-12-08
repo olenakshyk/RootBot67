@@ -3,6 +3,9 @@
 Запуск: scripts/jog_phone.py. Телефон у тій самій Wi-Fi, що й ноутбук, відкриває посилання з кодом.
 
 - Кожен запит, крім сторінки, несе код доступу (?k=...): без нього рукою керувати не можна.
+  Після MAX_WRONG_CODES невдалих спроб з однієї адреси вона заблокована до перезапуску (код із
+  6 цифр інакше можна перебрати). Коли в застосунку оператора (#82) з'явиться спільний код
+  доступу, пульт перейде на нього.
 - Одне натискання - один крок. Поки рука чи гріппер рухаються, нові команди відхиляються (busy),
   а не стають у чергу.
 - STOP не чекає: зупиняє руку навіть посеред кроку (інший потік). Після нього - Resume.
@@ -13,37 +16,19 @@ from __future__ import annotations
 import logging
 import secrets
 import threading
-from collections.abc import Callable
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
 from rootbot.robot.arm import BelowFloorError
+from rootbot.robot.gripper import GripperStepTooSmall
 from rootbot.robot.jog import MOVES, STEPS, JogSession
 
 log = logging.getLogger(__name__)
 
 PAGE = Path(__file__).with_name("jog_page.html")
-
-
-class Key(BaseModel):
-    key: str
-
-
-class GripperValue(BaseModel):
-    value: float
-
-
-class PointName(BaseModel):
-    name: str
-
-
-class Action(BaseModel):
-    label: str
-    name: str  # ключ у словнику дій, переданому в create_app
-    params: dict = {}
 
 
 class Target(BaseModel):
@@ -53,6 +38,7 @@ class Target(BaseModel):
 
 
 SAFE_CLEARANCE_MM = 50  # «Go there» їде на висоті підлога + це
+MAX_WRONG_CODES = 5  # стільки невдалих спроб коду з однієї адреси, далі вона заблокована
 
 
 class JogController:
@@ -66,7 +52,6 @@ class JogController:
         self.freedrive = False
         self.gripper: float | None = None
         self.targets: list[Target] = []  # цілі для «Go there» (з ноутбука)
-        self.actions: list[Action] = []  # дії для «Run» (з ноутбука)
 
     def run(self, action, *args):
         if self.stopped:
@@ -79,7 +64,7 @@ class JogController:
             self.message = action(*args) or ""
         except HTTPException:
             raise
-        except BelowFloorError as exc:  # відмова до руху: рука не рухалась, Resume не потрібен
+        except (BelowFloorError, GripperStepTooSmall) as exc:  # відмова до руху, Resume не треба
             self.message = f"refused: {exc}"
         except Exception as exc:  # ArmError, TemporaryError гріппера, ...
             # помилка контролера лишається, доки її не стерти: далі лише Resume
@@ -124,13 +109,7 @@ class JogController:
         pose = self.session.arm.tcp_pose()
         return {
             "pose": [round(v, 1) for v in pose],
-            "outside": not self.session.workspace.contains(pose[:3]),
-            "floor": getattr(self.session.arm, "floor_z_mm", None),
-            "guard": (
-                [self.session.gripper.below_z_mm, self.session.gripper.min_position]
-                if hasattr(self.session.gripper, "below_z_mm")
-                else None
-            ),
+            "floor": self.session.arm.floor_z_mm,
             "step_mm": self.session.step_mm,
             "step_deg": self.session.step_deg,
             "gripper": self.gripper,
@@ -140,29 +119,29 @@ class JogController:
             "message": self.message,
             "points": self.session.point_names(),
             "targets": [t.model_dump() for t in self.targets],
-            "actions": [a.model_dump() for a in self.actions],
         }
 
     def gripper_to(self, value: float) -> str:
         self.gripper = self.session.gripper.set_position(value)
-        note = " (limited: arm is low)" if getattr(self.session.gripper, "limited", False) else ""
-        return f"gripper {self.gripper:.3f}{note}"
+        return f"gripper {self.gripper:.3f}"
 
 
-def create_app(
-    session: JogSession,
-    token: str | None = None,
-    actions: dict[str, Callable[[dict], str]] | None = None,
-) -> tuple[FastAPI, str]:
-    """Застосунок і код доступу (випадковий, якщо не задано). actions: назва -> функція(params),
-    що повертає текст для оператора; які з них показати й з якими params, задає ноутбук."""
-    actions = actions or {}
+def create_app(session: JogSession, token: str | None = None) -> tuple[FastAPI, str]:
+    """Застосунок і код доступу (випадковий, якщо не задано)."""
     token = token or f"{secrets.randbelow(10**6):06d}"
     ctl = JogController(session)
     app = FastAPI(title="RootBot arm jog")
 
-    def check(k: str) -> None:
+    wrong: dict[str, int] = {}  # адреса -> невдалі спроби коду
+
+    def check(request: Request, k: str) -> None:
+        host = request.client.host if request.client else "?"
+        if wrong.get(host, 0) >= MAX_WRONG_CODES:
+            raise HTTPException(429, "too many wrong codes: restart jog_phone.py")
         if not secrets.compare_digest(k, token):
+            wrong[host] = wrong.get(host, 0) + 1
+            if wrong[host] == MAX_WRONG_CODES:
+                log.warning(f"jog: {host} blocked after {MAX_WRONG_CODES} wrong codes")
             raise HTTPException(403, "wrong code: open the link printed by jog_phone.py")
 
     @app.get("/", response_class=HTMLResponse)
@@ -170,103 +149,82 @@ def create_app(
         return PAGE.read_text(encoding="utf-8")
 
     @app.get("/api/state")
-    def state(k: str = Query("")) -> dict:
-        check(k)
+    def state(request: Request, k: str = Query("")) -> dict:
+        check(request, k)
         return ctl.state()
 
-    @app.post("/api/move")
-    def move(body: Key, k: str = Query("")) -> dict:
-        check(k)
-        if body.key not in MOVES:
-            raise HTTPException(400, f"unknown move {body.key!r}")
-        return ctl.run(session.handle, body.key)
+    @app.post("/api/move/{key}")
+    def move(key: str, request: Request, k: str = Query("")) -> dict:
+        check(request, k)
+        if key not in MOVES:
+            raise HTTPException(400, f"unknown move {key!r}")
+        return ctl.run(session.move, key)
 
-    @app.post("/api/step")
-    def step(body: Key, k: str = Query("")) -> dict:
-        check(k)
-        if body.key not in STEPS:
-            raise HTTPException(400, f"unknown step {body.key!r}")
-        session.handle(body.key)
+    @app.post("/api/step/{key}")
+    def step(key: str, request: Request, k: str = Query("")) -> dict:
+        check(request, k)
+        if key not in STEPS:
+            raise HTTPException(400, f"unknown step {key!r}")
+        session.set_step(key)
         return ctl.state()
 
-    @app.post("/api/gripper")
-    def gripper(body: GripperValue, k: str = Query("")) -> dict:
-        check(k)
-        if not 0.0 <= body.value <= 1.0:
+    @app.post("/api/gripper/{value}")
+    def gripper(value: float, request: Request, k: str = Query("")) -> dict:
+        check(request, k)
+        if not 0.0 <= value <= 1.0:
             raise HTTPException(400, "gripper value must be 0.0..1.0")
-        return ctl.run(ctl.gripper_to, body.value)
+        return ctl.run(ctl.gripper_to, value)
 
     @app.post("/api/safe_height")
-    def safe_height(k: str = Query("")) -> dict:
+    def safe_height(request: Request, k: str = Query("")) -> dict:
         """Прямо вгору до безпечної висоти (підлога + SAFE_CLEARANCE_MM); x, y ті самі."""
-        check(k)
+        check(request, k)
         x, y = session.arm.tcp_pose()[:2]
         return ctl.run(session.go_above, x, y, SAFE_CLEARANCE_MM)
 
     @app.post("/api/tool_down")
-    def tool_down(k: str = Query("")) -> dict:
-        check(k)
+    def tool_down(request: Request, k: str = Query("")) -> dict:
+        check(request, k)
         return ctl.run(lambda: session.move_to(session.tool_down_target()))
 
-    @app.post("/api/save")
-    def save(body: PointName, k: str = Query("")) -> dict:
-        check(k)
-        name = body.name.strip()
+    @app.post("/api/save/{name}")
+    def save(name: str, request: Request, k: str = Query("")) -> dict:
+        check(request, k)
+        name = name.strip()
         if not name:
             raise HTTPException(400, "empty point name")
         return ctl.run(session.save_point, name)
 
     @app.post("/api/targets")
-    def set_targets(body: list[Target], k: str = Query("")) -> dict:
+    def set_targets(body: list[Target], request: Request, k: str = Query("")) -> dict:
         """Задати цілі (з ноутбука); рука не рухається, доки на телефоні не натиснуть."""
-        check(k)
+        check(request, k)
         ctl.targets = body
         ctl.message = f"{len(body)} targets set"
         return ctl.state()
 
-    @app.post("/api/go_target")
-    def go_target(body: GripperValue, k: str = Query("")) -> dict:
-        """Над ціллю номер body.value (0, 1, ...)."""
-        check(k)
-        i = int(body.value)
-        if not 0 <= i < len(ctl.targets):
-            raise HTTPException(409, f"no target {i}")
-        t = ctl.targets[i]
+    @app.post("/api/go_target/{index}")
+    def go_target(index: int, request: Request, k: str = Query("")) -> dict:
+        """Над ціллю номер index (0, 1, ...)."""
+        check(request, k)
+        if not 0 <= index < len(ctl.targets):
+            raise HTTPException(409, f"no target {index}")
+        t = ctl.targets[index]
         return ctl.run(session.go_above, t.x, t.y, SAFE_CLEARANCE_MM)
 
-    @app.post("/api/actions")
-    def set_actions(body: list[Action], k: str = Query("")) -> dict:
-        check(k)
-        unknown = [a.name for a in body if a.name not in actions]
-        if unknown:
-            raise HTTPException(400, f"unknown actions {unknown}, known: {sorted(actions)}")
-        ctl.actions = body
-        ctl.message = f"{len(body)} actions set"
-        return ctl.state()
-
-    @app.post("/api/run_action")
-    def run_action(body: GripperValue, k: str = Query("")) -> dict:
-        check(k)
-        i = int(body.value)
-        if not 0 <= i < len(ctl.actions):
-            raise HTTPException(409, f"no action {i}")
-        a = ctl.actions[i]
-        ctl.message = f"running: {a.label}"
-        return ctl.run(actions[a.name], a.params)
-
     @app.post("/api/stop")
-    def stop(k: str = Query("")) -> dict:
-        check(k)
+    def stop(request: Request, k: str = Query("")) -> dict:
+        check(request, k)
         return ctl.stop()
 
     @app.post("/api/freedrive")
-    def freedrive(body: GripperValue, k: str = Query("")) -> dict:
-        check(k)
-        return ctl.set_freedrive(body.value > 0)
+    def freedrive(request: Request, on: bool = Query(...), k: str = Query("")) -> dict:
+        check(request, k)
+        return ctl.set_freedrive(on)
 
     @app.post("/api/resume")
-    def resume(k: str = Query("")) -> dict:
-        check(k)
+    def resume(request: Request, k: str = Query("")) -> dict:
+        check(request, k)
         return ctl.resume()
 
     return app, token

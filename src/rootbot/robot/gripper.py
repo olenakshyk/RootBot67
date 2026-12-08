@@ -29,6 +29,13 @@ log = logging.getLogger(__name__)
 _SOMATIC_MODULE = "rootbot.robot.gripper_somatic"
 
 
+class GripperStepTooSmall(ValueError):
+    """Зміна позиції менша за мінімальний крок гріппера: залізо на неї не рухається."""
+
+
+ALREADY_THERE = 0.01  # різниця позицій, меншу за цю, вважаємо «вже там» (шум зчитування)
+
+
 class Gripper(Protocol):
     """Що вміє будь-який гріппер (mock, ufactory, somatic). Розширюється разом з Manipulator."""
 
@@ -79,12 +86,17 @@ class UFactoryGripper:
     """Стандартний гріппер UFACTORY xArm через офіційний SDK (xarm-python-sdk).
 
     Позиція 0.0 (закрито) .. 1.0 (відкрито); SDK оперує «пульсами» 0..max_pulse, ми масштабуємо.
-    Числа заліза (max_pulse, speed_rpm, timeout_s) — з config robot.ufactory_gripper.
+    Числа заліза (max_pulse, speed_rpm, timeout_s, min_step) — з config robot.ufactory_gripper.
+    На зміну позиції, меншу за min_step (~0.07), гріппер не рухається: set_position тоді кидає
+    GripperStepTooSmall, а не мовчки нічого не робить.
     SDK — опційна залежність (extra `robot`): pip install 'rootbot[robot]'.
     """
 
-    def __init__(self, ip: str, max_pulse: int, speed_rpm: int, timeout_s: float) -> None:
+    def __init__(
+        self, ip: str, max_pulse: int, speed_rpm: int, timeout_s: float, min_step: float = 0.0
+    ) -> None:
         self._ip = ip
+        self._min_step = min_step
         self._max_pulse = max_pulse
         self._speed_rpm = speed_rpm
         self._timeout_s = timeout_s
@@ -160,59 +172,20 @@ class UFactoryGripper:
             raise FatalError(f"gripper position must be within 0.0..1.0, got {position}")
         if self._arm is None:
             raise TemporaryError("ufactory gripper: not connected (call connect() first)")
+        if self._min_step:
+            change = abs(position - self.get_position())
+            if change <= ALREADY_THERE:
+                return position
+            if change < self._min_step:
+                raise GripperStepTooSmall(
+                    f"gripper: change {change:.3f} is below the minimal step {self._min_step} "
+                    "(robot.ufactory_gripper.min_step): the gripper would not move"
+                )
         pulse = round(position * self._max_pulse)
         code = self._arm.set_gripper_position(pulse, wait=True, timeout=self._timeout_s)
         if code != 0:
             raise TemporaryError(f"ufactory gripper: cannot set position (code={code})")
         return position
-
-
-class LowGuardGripper:
-    """Гріппер, що не закривається далі за min_position, поки фланець нижче below_z_mm.
-
-    Пальці закриваються по дузі: закриті кінчики найнижче. Підлогу (robot.floor_z_mm) можна
-    опустити нижче висоти, де повністю закриті кінчики торкнулися б дошки, лише з цим обмеженням
-    (03.12: повне закриття біля дошки ледь її не подряпало).
-    """
-
-    def __init__(self, gripper: Gripper, arm, below_z_mm: float, min_position: float) -> None:
-        self.gripper, self.arm = gripper, arm
-        self.below_z_mm, self.min_position = below_z_mm, min_position
-        self.limited = False  # останнє set_position обмежене
-
-    def connect(self) -> None:
-        self.gripper.connect()
-
-    def disconnect(self) -> None:
-        self.gripper.disconnect()
-
-    def __enter__(self) -> LowGuardGripper:
-        self.connect()
-        return self
-
-    def __exit__(self, *exc: object) -> None:
-        self.disconnect()
-
-    def get_position(self) -> float:
-        return self.gripper.get_position()
-
-    def set_position(self, position: float) -> float:
-        self.limited = position < self.min_position and self.arm.tcp_pose()[2] < self.below_z_mm
-        if self.limited:
-            log.warning(
-                f"gripper: {position:.2f} limited to {self.min_position:.2f} "
-                f"(arm below {self.below_z_mm:.0f} mm)"
-            )
-            position = self.min_position
-        return self.gripper.set_position(position)
-
-
-def guard_low_closing(gripper: Gripper, arm, cfg: dict) -> Gripper:
-    """robot.gripper_low_guard {below_z_mm, min_position} -> LowGuardGripper; немає - як є."""
-    g = cfg["robot"].get("gripper_low_guard")
-    if not g:
-        return gripper
-    return LowGuardGripper(gripper, arm, g["below_z_mm"], g["min_position"])
 
 
 def create_gripper(cfg: dict) -> Gripper:
@@ -235,7 +208,9 @@ def create_gripper(cfg: dict) -> Gripper:
 
     if kind == "ufactory":
         hw = robot["ufactory_gripper"]
-        return UFactoryGripper(ip, hw["max_pulse"], hw["speed_rpm"], hw["timeout_s"])
+        return UFactoryGripper(
+            ip, hw["max_pulse"], hw["speed_rpm"], hw["timeout_s"], hw.get("min_step", 0.0)
+        )
 
     if kind == "somatic":
         try:

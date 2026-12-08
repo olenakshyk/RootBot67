@@ -82,6 +82,9 @@ def check_floor(pose: list[float], floor_z_mm: float | None, name: str) -> None:
 class Arm(Protocol):
     """Що вміє будь-яка рука (XArm, MockArm, фейк у тестах). Розширюється разом з Manipulator."""
 
+    floor_z_mm: float | None
+    """Підлога (robot.floor_z_mm): кінець руки ніколи не нижче; None - ще не калібровано."""
+
     def home(self) -> None:
         """Спершу lift(), потім у home на швидкості robot.home_speed_deg_s."""
         ...
@@ -104,8 +107,7 @@ class Arm(Protocol):
         ...
 
     def move_pose(self, pose: list[float], speed_mm_s: float | None = None) -> None:
-        """Лінійний рух кінця руки в позу x, y, z, roll, pitch, yaw; повертається, коли стала.
-        Межі робочої зони перевіряє викликач (robot/workspace.py)."""
+        """Лінійний рух кінця руки в позу x, y, z, roll, pitch, yaw; повертається, коли стала."""
         ...
 
 
