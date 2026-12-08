@@ -1,14 +1,16 @@
-"""Detector з фейковими дошкою й моделлю: галявини, зведення кадрів, причини перегляду."""
+"""Detector з фейковими дошкою, моделлю й позою дошки: галявини, зведення кадрів, причини
+перегляду, поза дошки з кадрів огляду."""
 
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-from rootbot.common.types import BoardPoint, ClearingId, Faction, PieceKind
+from rootbot.common.types import BoardPoint, ClearingId, Faction, PieceKind, Pose
 from rootbot.game.board import load_board
 from rootbot.game.state import BOT
 from rootbot.vision.board_detector import BoardHomography
+from rootbot.vision.camera import ScanFrame
 from rootbot.vision.detector import Detector
 from rootbot.vision.observation import BoardObservation, RecheckReason, RecheckRequest
 from rootbot.vision.piece_detector_model import PieceBox
@@ -17,13 +19,15 @@ AUTUMN = Path(__file__).resolve().parents[2] / "config" / "maps" / "autumn.yaml"
 BOARD = load_board(AUTUMN)
 C1, C2 = ClearingId(1), ClearingId(2)
 EYRIE = Faction.EYRIE
-FRAME = np.zeros((10, 10, 3), dtype=np.uint8)  # вміст не важливий: дошку й рамки дають фейки
+# вміст не важливий: дошку, рамки й позу дошки дають фейки
+FRAME = ScanFrame(np.zeros((10, 10, 3), dtype=np.uint8))
 
 
 def view(x0=0.0, y0=0.0, w=600, h=600):
     """Кадр, де піксель = мм дошки зі зсувом (x0, y0): видно прямокутник x0..x0+w, y0..y0+h."""
     to_board = np.array([[1.0, 0, x0], [0, 1.0, y0], [0, 0, 1.0]])
-    return BoardHomography(to_board, (w, h), (570.0, 440.0))
+    no_points = np.empty((0, 2), np.float32)
+    return BoardHomography(to_board, (w, h), (570.0, 440.0), no_points, no_points, 1.0)
 
 
 class FakeBoardDetector:
@@ -34,6 +38,16 @@ class FakeBoardDetector:
 
     def find(self, frame):
         return self.views.pop(0)
+
+
+class FakePoseEstimator:
+    """Віддає пози дошки по черзі, по одній на кадр із дошкою; без поз — None (як заглушка)."""
+
+    def __init__(self, poses=()):
+        self.poses = list(poses)
+
+    def estimate(self, view, arm_pose_in_base):
+        return self.poses.pop(0) if self.poses else None
 
 
 class FakeModel:
@@ -54,17 +68,19 @@ def box_at(point: BoardPoint, faction=BOT, kind=PieceKind.WARRIOR, conf=0.9, v=N
     return PieceBox(x - 8, y - 20, x + 8, y, faction, kind, conf)
 
 
-def detector(views, boxes):
+def detector(views, boxes, poses=()):
     return Detector(
         BOARD,
         FakeBoardDetector(views),
         FakeModel(boxes),
+        FakePoseEstimator(poses),
         min_confidence=0.4,
         sure_confidence=0.7,
         merge_mm=15,
         min_coverage=0.97,
         clearing_margin=0.04,
         mask_mm_per_px=2,
+        max_pose_spread_mm=5,
     )
 
 
@@ -95,6 +111,17 @@ def test_counts_and_positions_by_clearing():
     assert obs.pieces[C1][BOT].warriors == 2 and obs.pieces[C2][EYRIE].warriors == 1
     assert len(obs.positions[C1][BOT]) == 2
     assert recheck is None
+
+
+def test_boxes_on_the_gripper_fingers_are_dropped():
+    on_fingers, free = box_at(near(C1)), box_at(near(C1, 20))
+    d = detector([view()], [[on_fingers, free]])
+    w, h = 600, 600  # кадр, на якому центр on_fingers у зоні пальців, а free — ні
+    cx, cy = (on_fingers.x1 + on_fingers.x2) / 2 / w, (on_fingers.y1 + on_fingers.y2) / 2 / h
+    d.finger_zone = (cx - 0.01, cx + 0.01, cy - 0.01, cy + 0.01)
+    d.add_frames([ScanFrame(np.zeros((h, w, 3), dtype=np.uint8))])
+    obs, _ = d.detect()
+    assert obs.pieces[C1][BOT].warriors == 1
 
 
 def test_piece_just_outside_the_circle_goes_to_the_nearest_clearing():
@@ -271,3 +298,36 @@ def test_refine_keeps_keep_when_its_clearing_is_not_seen():
     d.model.boxes = [[]]
     refined, _ = d.refine(obs, [FRAME])
     assert refined.keep_clearing == C2
+
+
+# --- поза дошки ---
+
+
+def board_at(x, y, yaw=0.0):
+    return Pose.from_xyz_rpy(x, y, 0, 0, 0, yaw)
+
+
+def test_board_pose_is_none_when_frames_have_no_pose():
+    obs, _ = scan_and_detect(detector([view()], [[]]))
+    assert obs.board_pose is None
+
+
+def test_board_pose_is_fused_from_all_frames_of_a_scan():
+    d = detector([view(), view()], [[], []], poses=[board_at(300, 0), board_at(302, 2)])
+    obs, _ = scan_and_detect(d, n_frames=2)
+    assert obs.board_pose.translation == pytest.approx((301, 1, 0))
+
+
+def test_outlier_frame_is_dropped_from_board_pose():
+    poses = [board_at(300, 0), board_at(300, 1), board_at(340, 0)]  # третій кадр — викид
+    obs, _ = scan_and_detect(detector([view()] * 3, [[]] * 3, poses=poses), n_frames=3)
+    assert obs.board_pose.translation == pytest.approx((300, 0.5, 0))
+
+
+def test_refine_adds_its_frames_to_board_pose():
+    d = detector([view(), view()], [[]], poses=[board_at(300, 0), board_at(304, 0)])
+    obs, _ = scan_and_detect(d)
+    d.model.boxes = [[]]
+    refined, _ = d.refine(obs, [FRAME])
+    assert obs.board_pose.translation == pytest.approx((300, 0, 0))
+    assert refined.board_pose.translation == pytest.approx((302, 0, 0))

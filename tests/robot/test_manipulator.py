@@ -1,0 +1,147 @@
+"""Manipulator: точки дошки -> основа за позою дошки з огляду, висоти й підлога, захват,
+перевірки до руху, create_manipulator."""
+
+import pytest
+
+from rootbot.common.errors import FatalError
+from rootbot.common.types import BoardPoint, PieceKind, Pose
+from rootbot.config import load_config
+from rootbot.robot.arm import MockArm
+from rootbot.robot.gripper import MockGripper
+from rootbot.robot.manipulator import (
+    SUPPLY,
+    GraspSettings,
+    ManipulationError,
+    Manipulator,
+    PickError,
+    PieceMoveTask,
+    create_manipulator,
+)
+
+# дошка на столі: кут (0, 0) в (400, -200, 10) мм основи, Z дошки - у стіл (як у test_transforms)
+BOARD_IN_BASE = Pose.from_xyz_rpy(400, -200, 10, 180, 0, 0)
+SETTINGS = GraspSettings(
+    safe_mm=80,
+    approach_mm=20,
+    grasp_mm=8,
+    release_mm=2,
+    tool_length_mm=100,
+    open_position=1.0,
+    close_position={PieceKind.WARRIOR: 0.15},
+    empty_below=0.03,
+    descend_speed_mm_s=20,
+)
+TASK = PieceMoveTask(BoardPoint(10, 20), BoardPoint(50, 60))
+
+
+class RecordingArm(MockArm):
+    def __init__(self, floor_z_mm=None) -> None:
+        super().__init__(floor_z_mm=floor_z_mm)
+        self.moves: list[tuple[list[float], float | None]] = []
+        self._pose = [400.0, 0.0, 300.0, 180.0, 0.0, 90.0]
+
+    def move_pose(self, pose, speed_mm_s=None) -> None:
+        super().move_pose(pose, speed_mm_s)
+        self.moves.append(([round(v, 6) for v in pose], speed_mm_s))
+
+
+class HoldingGripper(MockGripper):
+    """Закривається на фігурці: пальці стають на held, а не на задану позицію."""
+
+    def __init__(self, held=0.3) -> None:
+        super().__init__()
+        self.held = held
+        self.calls: list[float] = []
+
+    def set_position(self, position: float) -> float:
+        self.calls.append(position)
+        return super().set_position(max(position, self.held) if position < 1 else position)
+
+
+def manipulator(arm=None, gripper=None, settings=SETTINGS, mock=False) -> Manipulator:
+    return Manipulator(arm or RecordingArm(), gripper or HoldingGripper(), settings, mock=mock)
+
+
+def test_points_go_through_the_board_pose_with_heights_above_the_board():
+    m = manipulator()
+    m.move(TASK, BOARD_IN_BASE)
+    tcp = [pose[:3] for pose, _ in m.arm.moves]
+    # джерело (10, 20) -> (410, -220); TCP = дошка 10 + висота кінчиків + tool_length 100
+    assert tcp[:3] == [[410, -220, 190], [410, -220, 130], [410, -220, 118]]
+    assert tcp[3] == [410, -220, 190]  # угору з фігуркою
+    assert tcp[4:7] == [[450, -260, 190], [450, -260, 130], [450, -260, 112]]  # release 2
+    assert tcp[-1] == [450, -260, 190]
+    # інструмент униз, yaw той самий
+    assert all(pose[3:] == [180, 0, 90] for pose, _ in m.arm.moves)
+
+
+def test_arm_below_safe_height_goes_straight_up_first():
+    arm = RecordingArm()
+    arm._pose = [300.0, 50.0, 150.0, 180.0, 0.0, 90.0]
+    m = manipulator(arm=arm)
+    m.move(TASK, BOARD_IN_BASE)
+    assert [pose[:3] for pose, _ in arm.moves[:2]] == [[300, 50, 190], [410, -220, 190]]
+
+
+def test_descend_and_lift_are_slow_travel_at_arm_speed():
+    m = manipulator()
+    m.move(TASK, BOARD_IN_BASE)
+    speeds = [speed for _, speed in m.arm.moves]
+    assert speeds[:4] == [None, None, 20, 20]
+
+
+def test_gripper_opens_closes_to_the_piece_value_and_opens_to_release():
+    m = manipulator()
+    m.move(TASK, BOARD_IN_BASE)
+    assert m.gripper.calls == [1.0, 0.15, 1.0]
+
+
+def test_grasp_is_never_below_the_floor():
+    m = manipulator(arm=RecordingArm(floor_z_mm=125))
+    m.move(TASK, BOARD_IN_BASE)
+    assert min(pose[2] for pose, _ in m.arm.moves) == 125
+
+
+def test_empty_gripper_is_a_pick_error_after_going_up():
+    m = manipulator(gripper=HoldingGripper(held=0.0))
+    with pytest.raises(PickError, match="nothing in the gripper"):
+        m.move(TASK, BOARD_IN_BASE)
+    assert m.arm.moves[-1][0][2] == 190  # не лишається біля дошки
+
+
+@pytest.mark.parametrize(
+    ("task", "board_in_base", "match"),
+    [
+        (TASK, None, "board pose unknown"),
+        (PieceMoveTask(SUPPLY, BoardPoint(1, 2)), BOARD_IN_BASE, "supply point unknown"),
+        (PieceMoveTask(BoardPoint(1, 2), SUPPLY), BOARD_IN_BASE, "supply point unknown"),
+        (PieceMoveTask(TASK.source, TASK.target, PieceKind.BUILDING), BOARD_IN_BASE, "building"),
+    ],
+)
+def test_refused_before_any_motion(task, board_in_base, match):
+    m = manipulator()
+    with pytest.raises(ManipulationError, match=match):
+        m.move(task, board_in_base)
+    assert m.arm.moves == [] and m.gripper.calls == []
+
+
+def test_mock_only_logs_without_board_pose_supply_or_a_held_piece():
+    m = manipulator(gripper=HoldingGripper(held=0.0), mock=True)
+    m.move(TASK, None)
+    m.move(PieceMoveTask(SUPPLY, BoardPoint(1, 2)), None)
+    assert len(m.arm.moves) == 8  # лише перше перенесення, запас не рухає руку
+
+
+def test_real_arm_without_floor_does_not_start():
+    cfg = load_config()
+    cfg["robot"]["mock"] = False
+    with pytest.raises(FatalError, match="floor_z_mm"):
+        create_manipulator(cfg, MockArm(floor_z_mm=None), MockGripper())
+    m = create_manipulator(cfg, MockArm(floor_z_mm=50.0), MockGripper())
+    assert m.s.close_position == {PieceKind.WARRIOR: 0.15} and not m.mock
+
+
+def test_mock_starts_without_floor():
+    cfg = load_config()
+    cfg["robot"]["mock"] = True
+    assert create_manipulator(cfg, MockArm(), MockGripper()).mock
