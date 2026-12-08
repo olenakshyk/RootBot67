@@ -1,9 +1,13 @@
 # Default settings. Override locally in config/local.yaml (not committed).
 
 robot:
-  mock: false                # true — без справжньої руки, рухи пишуться в лог
+  mock: false                # true - no real arm, motions are only logged
   ip: "192.168.1.xxx"        # set in config/local.yaml
   gripper: ufactory          # який гріппер: mock | ufactory | somatic (somatic — приватний драйвер)
+  ufactory_gripper:          # UFACTORY xArm gripper (robot.gripper: ufactory)
+    max_pulse: 850           # full stroke in SDK pulses (fully open)
+    speed_rpm: 2000          # gripper motor speed, r/min
+    timeout_s: 10            # how long set_position waits for the gripper to reach the target
   # Fingertips of each gripper for the collision map (app/collisions/, ADR 0009), mm.
   # The selected gripper (robot.gripper) must have all values, otherwise the bot does not start.
   # null = not known here: real values of closed-source grippers go only to config/local.yaml.
@@ -61,7 +65,8 @@ board:
     ransac_reproj_px: 3.0    # RANSAC inlier threshold, reference image px
     min_inliers: 40          # fewer -> board not found, fall back to the last good homography
     min_homography_det: 1.0e-9  # |det| below -> degenerate homography (board squashed to a line), not found
-  # Score track cells 0..30 [x, y] in board mm, for the bot's score token - TBD
+  # Score track cells 0..game.win_points [x, y] in board mm, for the bot's score token - TBD.
+  # Empty: the score token is not moved; otherwise exactly game.win_points + 1 points
   score_track_mm: []
   max_shift_mm: 3            # board pose changed more than this since the last scan -> tell the operator
   warp_px_per_mm: 2
@@ -101,8 +106,9 @@ supply:
   slots_mm: []
 
 game:
-  dice: software             # software | manual
-  win_points: 30             # whoever reaches this many VP wins (checked at the start of a bot turn)
+  dice: manual               # manual: the operator enters each roll in the app | automated: the robot throws real dice (planned)
+  win_points: 30             # whoever reaches this many VP wins at once: the bot when its VP land, the humans at the start of a bot turn
+  die_max: 3                 # highest value on a battle die (dice are 0..3)
   birdsong:
     points_per_clearing: 2   # VP for each clearing the bot rules ...
     min_warriors: 3          # ... and where it has at least this many warriors
@@ -117,12 +123,13 @@ game:
 
 logging:
   level: info                # debug | info | warning
-  dir: logs                  # куди писати файли логу
+  dir: logs                  # where to write the log files
 
 orchestrator:
   tick_period_s: 0.1         # how often the Behaviour Tree is ticked
   step_retries: 3            # a failed turn step is repeated this many times, then the bot waits for a human
+  card_given_delay_s: 4      # after "card given" the arm waits this long before moving the score token
 
 startup:
-  retries: 3                 # скільки разів повторити, якщо помилка тимчасова
+  retries: 3                 # how many times to retry a transient error
   retry_delay_s: 2
