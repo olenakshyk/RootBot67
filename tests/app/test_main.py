@@ -7,6 +7,7 @@ from rootbot.app import main as main_mod
 from rootbot.app.operator_ui import OperatorServer
 from rootbot.common.errors import FatalError, TemporaryError
 from rootbot.config import load_config
+from rootbot.robot.arm import MockArm
 from rootbot.robot.gripper import MockGripper
 
 CFG = {"startup": {"retries": 2, "retry_delay_s": 0}}
@@ -87,11 +88,71 @@ class StuckArm:
     def home(self) -> None:
         raise RuntimeError("arm stuck")
 
+    def stop(self) -> None:
+        raise RuntimeError("arm stuck")
 
-def test_home_failure_at_exit_is_reported():
+
+@pytest.mark.parametrize("action", ["home", "stop"])
+def test_arm_failure_at_exit_is_reported(action):
     server = OperatorServer(die_max=6)
-    main_mod.home_or_report(StuckArm(), server)
-    assert server.current_state().error == "arm home failed: arm stuck"
+    main_mod.arm_or_report(getattr(StuckArm(), action), server)
+    assert server.current_state().error == f"arm {action} failed: arm stuck"
+
+
+class RecordingArm(MockArm):
+    """MockArm, що записує, що й у якому порядку робила рука."""
+
+    def __init__(self) -> None:
+        super().__init__(lift_mm=50)
+        self.calls: list[str] = []
+
+    def home(self) -> None:
+        super().home()
+        self.calls.append("home")
+
+    def lift(self) -> None:
+        super().lift()
+        self.calls.append("lift")
+
+    def stop(self) -> None:
+        super().stop()
+        self.calls.append("stop")
+
+
+def _run_main(tmp_path, monkeypatch, run):
+    """main з RecordingArm; run - що робить Orchestrator.run. Повертає код виходу й дії руки."""
+    arm = RecordingArm()
+    monkeypatch.setattr(main_mod, "create_arm", lambda cfg: arm)
+    monkeypatch.setattr(main_mod.Orchestrator, "run", lambda self: run())
+    code = main_mod.main(["--config", str(_config(tmp_path))])
+    return code, arm.calls
+
+
+def test_game_end_lifts_then_homes(tmp_path, monkeypatch):
+    assert _run_main(tmp_path, monkeypatch, lambda: None) == (0, ["lift", "home"])
+
+
+def _raise(error):
+    def run():
+        raise error
+
+    return run
+
+
+@pytest.mark.parametrize(
+    ("error", "code"), [(KeyboardInterrupt(), 130), (FatalError("camera lost"), 1)]
+)
+def test_ctrl_c_and_fatal_error_stop_the_arm_in_place(tmp_path, monkeypatch, error, code):
+    assert _run_main(tmp_path, monkeypatch, _raise(error)) == (code, ["stop"])
+
+
+def test_unexpected_error_stops_the_arm_in_place(tmp_path, monkeypatch):
+    arm = RecordingArm()
+    monkeypatch.setattr(main_mod, "create_arm", lambda cfg: arm)
+    monkeypatch.setattr(main_mod.Orchestrator, "run", lambda self: _raise(RuntimeError("bug"))())
+    with pytest.raises(RuntimeError, match="bug"):
+        main_mod.main(["--config", str(_config(tmp_path))])
+    assert arm.calls == ["stop"]
 
 
 class RecordingGripper:
@@ -172,7 +233,7 @@ def test_gripper_open_failure_at_exit_is_reported(caplog):
 
 
 def test_gripper_failure_at_exit_keeps_fatal_exit_code(tmp_path, monkeypatch):
-    gripper = RecordingGripper(fail=(f"set_position {main_mod.GRIPPER_OPEN}", "disconnect"))
+    gripper = RecordingGripper(fail=("disconnect",))
     monkeypatch.setattr(main_mod, "create_gripper", lambda cfg: gripper)
 
     def broken_planner(cfg, board):
@@ -180,4 +241,21 @@ def test_gripper_failure_at_exit_keeps_fatal_exit_code(tmp_path, monkeypatch):
 
     monkeypatch.setattr(main_mod, "create_move_planner", broken_planner)
     assert main_mod.main(["--config", str(_config(tmp_path))]) == 1
-    assert gripper.calls == ["connect", f"set_position {main_mod.GRIPPER_OPEN}", "disconnect"]
+    assert gripper.calls == ["connect", "disconnect"]  # помилка: гріппер не відкриваємо
+
+
+@pytest.mark.parametrize("error", [KeyboardInterrupt(), FatalError("camera lost")])
+def test_ctrl_c_and_fatal_error_do_not_open_the_gripper(tmp_path, monkeypatch, error):
+    gripper = RecordingGripper()
+    monkeypatch.setattr(main_mod, "create_gripper", lambda cfg: gripper)
+    _run_main(tmp_path, monkeypatch, _raise(error))
+    assert gripper.calls == ["connect", "disconnect"]
+
+
+def test_gripper_stays_closed_when_home_fails(tmp_path, monkeypatch):
+    gripper = RecordingGripper()
+    monkeypatch.setattr(main_mod, "create_gripper", lambda cfg: gripper)
+    monkeypatch.setattr(main_mod, "create_arm", lambda cfg: StuckArm())
+    monkeypatch.setattr(main_mod.Orchestrator, "run", lambda self: None)
+    assert main_mod.main(["--config", str(_config(tmp_path))]) == 0
+    assert gripper.calls == ["connect", "disconnect"]

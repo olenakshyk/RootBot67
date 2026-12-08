@@ -6,10 +6,20 @@ create_arm(cfg) обирає за config: robot.mock.
 
 Рухи — за кутами суглобів (градуси), записаними під час навчання (freedrive): передбачувано,
 без оберненої кінематики. Перевірити руку й перший рух: scripts/check_arm.py.
+
+Безпечне завершення (docs/hardware-and-safety.md -> Безпечне завершення):
+- stop(): Ctrl+C, фатальна помилка - рука зупиняється на місці й нікуди не їде;
+- lift(): збій кроку, чекаємо людину - лише вгору від поточної пози;
+- home(): кінець ходу чи гри - спершу lift(), потім у home повільно.
+
+Рух чекаємо у власному циклі (_wait_motion), а не через wait=True у SDK: SDK чекає відповідь
+у `except:` без типу й ковтає Ctrl+C, тож рука доїжджала рух. Наш цикл спить по POLL_S,
+Ctrl+C виходить із move_joints / lift одразу, а викликач робить stop().
 """
 
 import ipaddress
 import logging
+import time
 from typing import Any, Protocol
 
 from rootbot.common.errors import FatalError, TemporaryError
@@ -22,6 +32,17 @@ JOINTS = 7  # xArm 7
 MODE_POSITION = 0  # звичайні рухи з коду
 MODE_FREEDRIVE = 2  # рука вільна, її ведуть руками (навчання поз)
 STATE_READY = 0
+STATE_MOVING = 1
+STATE_PAUSED = 3  # пауза (напр. з xArm Studio): чекаємо далі
+STATE_STOP = 4  # зупинити рух; щоб рухатися знову, потрібен set_state(STATE_READY)
+# 5 буває коротко й під час звичайного руху; довше STOPPED_POLLS опитувань поспіль - зупинка
+STATE_STOPPED = 5
+STOPPED_POLLS = 20
+
+# Очікування руху (_wait_motion): стан і кількість команд беруться з потоку звітів SDK, без запитів
+POLL_S = 0.05  # як часто дивимося на стан; Ctrl+C спрацьовує не пізніше
+START_GRACE_S = 0.5  # рух, який так і не показав «рухаюсь», вважаємо завершеним після цього часу
+MOVE_TIMEOUT_S = 120.0  # довше рух не чекаємо: ArmError
 
 
 class ArmError(RuntimeError):
@@ -31,7 +52,18 @@ class ArmError(RuntimeError):
 class Arm(Protocol):
     """Що вміє будь-яка рука (XArm, MockArm, фейк у тестах). Розширюється разом з Manipulator."""
 
-    def home(self) -> None: ...
+    def home(self) -> None:
+        """Спершу lift(), потім у home на швидкості robot.home_speed_deg_s."""
+        ...
+
+    def lift(self) -> None:
+        """Вертикально вгору на robot.lift_mm від поточної пози (рух по Z у системі бази, не вище
+        robot.workspace_mm.z) на швидкості robot.lift_speed_mm_s. Калібрування дошки не потрібне."""
+        ...
+
+    def stop(self) -> None:
+        """Зупинитися на місці: перервати поточний рух і нікуди не їхати."""
+        ...
 
     def joints(self) -> list[float]: ...
 
@@ -41,11 +73,19 @@ class Arm(Protocol):
 class MockArm:
     """Рука без робота: нічого не рухає, лише пише в лог і пам'ятає кути."""
 
-    def __init__(self) -> None:
+    def __init__(self, lift_mm: float = 0) -> None:
         self._joints = [0.0] * JOINTS
+        self.lift_mm = lift_mm
 
     def home(self) -> None:
+        self.lift()
         log.info("MockArm: home")
+
+    def lift(self) -> None:
+        log.info(f"MockArm: lift {self.lift_mm} mm")
+
+    def stop(self) -> None:
+        log.info("MockArm: stop")
 
     def joints(self) -> list[float]:
         return list(self._joints)
@@ -60,6 +100,7 @@ class XArm:
 
     Кожна команда SDK повертає код; ненульовий — ArmError з кодом помилки контролера.
     home_joints None — додому не їздити (поза ще не навчена): краще стояти, ніж їхати навмання.
+    lift(): прямий рух кінця руки вгору (set_position, лінійно), не вище max_z_mm.
     """
 
     def __init__(
@@ -68,11 +109,21 @@ class XArm:
         *,
         speed_deg_s: float,
         acc_deg_s2: float,
+        lift_mm: float,
+        lift_speed_mm_s: float,
+        lift_acc_mm_s2: float,
+        max_z_mm: float,
+        home_speed_deg_s: float,
         home_joints: list[float] | None = None,
     ) -> None:
         self.api = api
         self.speed_deg_s = speed_deg_s
         self.acc_deg_s2 = acc_deg_s2
+        self.lift_mm = lift_mm
+        self.lift_speed_mm_s = lift_speed_mm_s
+        self.lift_acc_mm_s2 = lift_acc_mm_s2
+        self.max_z_mm = max_z_mm
+        self.home_speed_deg_s = home_speed_deg_s
         self.home_joints = home_joints
         if api.error_code:
             raise ArmError(
@@ -113,15 +164,47 @@ class XArm:
             angle=list(joints),
             speed=speed,
             mvacc=self.acc_deg_s2,
-            wait=True,
+            wait=False,
             is_radian=False,
         )
+        self._wait_motion("move_joints")
 
     def home(self) -> None:
+        """Спершу lift(), потім у home повільно (home_speed_deg_s)."""
+        self.lift()
         if self.home_joints is None:
             log.warning("XArm: robot.home_joints_deg is not set, staying in place")
             return
-        self.move_joints(self.home_joints)
+        self.move_joints(self.home_joints, speed_deg_s=self.home_speed_deg_s)
+
+    def lift(self) -> None:
+        """Вгору на lift_mm від поточної пози, не вище max_z_mm; орієнтація та x, y ті самі."""
+        x, y, z, roll, pitch, yaw = self.tcp_pose()
+        target_z = min(z + self.lift_mm, self.max_z_mm)
+        if target_z <= z:
+            log.info(f"XArm: lift skipped, z {z:.0f} mm is already at the limit {self.max_z_mm}")
+            return
+        log.info(f"XArm: lift z {z:.0f} -> {target_z:.0f} mm at {self.lift_speed_mm_s} mm/s")
+        self._call(
+            "set_position",
+            x=x,
+            y=y,
+            z=target_z,
+            roll=roll,
+            pitch=pitch,
+            yaw=yaw,
+            speed=self.lift_speed_mm_s,
+            mvacc=self.lift_acc_mm_s2,
+            wait=False,
+            is_radian=False,
+        )
+        self._wait_motion("lift")
+
+    def stop(self) -> None:
+        """Зупинити рух на місці (set_state 4): перериває й команду, яку контролер ще виконує,
+        напр. після Ctrl+C під час move_joints."""
+        log.warning("XArm: stop")
+        self._call("set_state", STATE_STOP)
 
     def freedrive(self, on: bool) -> None:
         """Freedrive: руку можна вести руками (навчання поз). Вимкнути перед рухами з коду."""
@@ -130,6 +213,36 @@ class XArm:
 
     def close(self) -> None:
         self.api.disconnect()
+
+    def _wait_motion(self, name: str) -> None:
+        """Чекає, поки надісланий рух закінчиться: рука не в стані «рухаюсь» і черга команд порожня.
+
+        Пауза (стан 3) і короткий стан 5 - чекаємо далі.
+        Помилка контролера, зупинка (E-stop, stop()) чи MOVE_TIMEOUT_S - ArmError.
+        Ctrl+C (KeyboardInterrupt) нічого тут не ловить, він іде до викликача.
+        """
+        start = time.monotonic()
+        started = False
+        stopped_polls = 0
+        while True:
+            time.sleep(POLL_S)
+            api = self.api
+            if api.error_code:
+                raise ArmError(
+                    f"xArm {name}: controller error {api.error_code}, warning {api.warn_code}"
+                )
+            state = api.state
+            stopped_polls = stopped_polls + 1 if state == STATE_STOPPED else 0
+            if state == STATE_STOP or stopped_polls >= STOPPED_POLLS:
+                raise ArmError(f"xArm {name}: the arm stopped (state {state})")
+            elapsed = time.monotonic() - start
+            if state == STATE_MOVING:
+                started = True
+            elif state not in (STATE_PAUSED, STATE_STOPPED):
+                if (started or elapsed >= START_GRACE_S) and api.cmd_num == 0:
+                    return
+            if elapsed >= MOVE_TIMEOUT_S:
+                raise ArmError(f"xArm {name}: not finished after {MOVE_TIMEOUT_S:.0f} s")
 
     def _set_mode(self, mode: int) -> None:
         self._call("set_mode", mode)
@@ -150,7 +263,7 @@ class XArm:
 def create_arm(cfg: dict) -> Arm:
     r = cfg["robot"]
     if r.get("mock", False):
-        return MockArm()
+        return MockArm(lift_mm=r["lift_mm"])
     try:
         ipaddress.ip_address(r["ip"])
     except ValueError as e:
@@ -173,6 +286,11 @@ def create_arm(cfg: dict) -> Arm:
             api,
             speed_deg_s=r["joint_speed_deg_s"],
             acc_deg_s2=r["joint_acc_deg_s2"],
+            lift_mm=r["lift_mm"],
+            lift_speed_mm_s=r["lift_speed_mm_s"],
+            lift_acc_mm_s2=r["acc_mm_s2"],
+            max_z_mm=r["workspace_mm"]["z"][1],
+            home_speed_deg_s=r["home_speed_deg_s"],
             home_joints=r.get("home_joints_deg"),
         )
     except ArmError as e:
