@@ -98,6 +98,18 @@ class Arm(Protocol):
         """Зупинитися на місці: перервати поточний рух і нікуди не їхати."""
         ...
 
+    def resume(self) -> None:
+        """Після stop() чи помилки контролера: стерти помилку, знову приймати рухи. Сама не їде."""
+        ...
+
+    def freedrive(self, on: bool) -> None:
+        """Рука вільна (її ведуть руками) або знову тримає позу. Вимкнути перед рухами з коду."""
+        ...
+
+    def close(self) -> None:
+        """Від'єднатися від руки."""
+        ...
+
     def joints(self) -> list[float]: ...
 
     def move_joints(self, joints: list[float], speed_deg_s: float | None = None) -> None: ...
@@ -135,6 +147,9 @@ class MockArm:
 
     def freedrive(self, on: bool) -> None:
         log.info(f"MockArm: freedrive {'on' if on else 'off'}")
+
+    def close(self) -> None:
+        log.info("MockArm: close")
 
     def joints(self) -> list[float]:
         return list(self._joints)
