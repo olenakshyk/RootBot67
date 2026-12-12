@@ -5,7 +5,7 @@ import pytest
 import yaml
 
 from rootbot.common.errors import FatalError
-from rootbot.common.types import BoardPoint, ClearingId
+from rootbot.common.types import BoardPoint, ClearingId, Pose
 from rootbot.robot.arm import ArmError
 from rootbot.robot.scan import Scanner, create_scanner
 from rootbot.robot.scan_poses import ScanPose
@@ -37,8 +37,8 @@ class FakeArm:
     def move_joints(self, joints, speed_deg_s=None):
         self.moves.append(joints)
 
-    def tcp_pose(self):
-        return [300.0, 0.0, 400.0, 180.0, 0.0, float(self.joints()[0])]
+    def flange_pose(self):
+        return Pose.from_xyz_rpy(300.0, 0.0, 400.0, 180.0, 0.0, float(self.joints()[0]))
 
 
 def pose(name, n, x0, x1, clearings):

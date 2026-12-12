@@ -6,13 +6,14 @@ import pytest
 from rootbot.common.errors import FatalError
 from rootbot.common.types import BoardPoint, PieceKind, Pose
 from rootbot.config import load_config
-from rootbot.robot.arm import MockArm
+from rootbot.robot.arm import BelowFloorError, MockArm
 from rootbot.robot.gripper import MockGripper
 from rootbot.robot.manipulator import (
     SUPPLY,
+    ArmManipulator,
     GraspSettings,
     ManipulationError,
-    Manipulator,
+    MockManipulator,
     PickError,
     PieceMoveTask,
     create_manipulator,
@@ -58,8 +59,8 @@ class HoldingGripper(MockGripper):
         return super().set_position(max(position, self.held) if position < 1 else position)
 
 
-def manipulator(arm=None, gripper=None, settings=SETTINGS, mock=False) -> Manipulator:
-    return Manipulator(arm or RecordingArm(), gripper or HoldingGripper(), settings, mock=mock)
+def manipulator(arm=None, gripper=None, settings=SETTINGS) -> ArmManipulator:
+    return ArmManipulator(arm or RecordingArm(), gripper or HoldingGripper(), settings)
 
 
 def test_points_go_through_the_board_pose_with_heights_above_the_board():
@@ -96,10 +97,11 @@ def test_gripper_opens_closes_to_the_piece_value_and_opens_to_release():
     assert m.gripper.calls == [1.0, 0.15, 1.0]
 
 
-def test_grasp_is_never_below_the_floor():
-    m = manipulator(arm=RecordingArm(floor_z_mm=125))
-    m.move(TASK, BOARD_IN_BASE)
-    assert min(pose[2] for pose, _ in m.arm.moves) == 125
+def test_task_below_the_floor_is_refused_by_the_arm_rule_before_any_motion():
+    m = manipulator(arm=RecordingArm(floor_z_mm=125))  # захват на 118 — нижче підлоги
+    with pytest.raises(BelowFloorError, match="below the floor"):
+        m.move(TASK, BOARD_IN_BASE)
+    assert m.arm.moves == [] and m.gripper.calls == []
 
 
 def test_empty_gripper_is_a_pick_error_after_going_up():
@@ -125,11 +127,11 @@ def test_refused_before_any_motion(task, board_in_base, match):
     assert m.arm.moves == [] and m.gripper.calls == []
 
 
-def test_mock_only_logs_without_board_pose_supply_or_a_held_piece():
-    m = manipulator(gripper=HoldingGripper(held=0.0), mock=True)
-    m.move(TASK, None)
-    m.move(PieceMoveTask(SUPPLY, BoardPoint(1, 2)), None)
-    assert len(m.arm.moves) == 8  # лише перше перенесення, запас не рухає руку
+def test_mock_manipulator_only_logs(caplog):
+    with caplog.at_level("INFO"):
+        MockManipulator().move(TASK, None)
+        MockManipulator().move(PieceMoveTask(SUPPLY, BoardPoint(1, 2)), None)
+    assert caplog.text.count("MockManipulator") == 2
 
 
 def test_real_arm_without_floor_does_not_start():
@@ -138,10 +140,10 @@ def test_real_arm_without_floor_does_not_start():
     with pytest.raises(FatalError, match="floor_z_mm"):
         create_manipulator(cfg, MockArm(floor_z_mm=None), MockGripper())
     m = create_manipulator(cfg, MockArm(floor_z_mm=50.0), MockGripper())
-    assert m.s.close_position == {PieceKind.WARRIOR: 0.15} and not m.mock
+    assert isinstance(m, ArmManipulator) and m.s.close_position == {PieceKind.WARRIOR: 0.15}
 
 
-def test_mock_starts_without_floor():
+def test_mock_config_gives_mock_manipulator_without_floor():
     cfg = load_config()
     cfg["robot"]["mock"] = True
-    assert create_manipulator(cfg, MockArm(), MockGripper()).mock
+    assert isinstance(create_manipulator(cfg, MockArm(), MockGripper()), MockManipulator)
