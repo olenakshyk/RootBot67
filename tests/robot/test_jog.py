@@ -1,0 +1,57 @@
+"""JogSession з MockArm і MockGripper: кроки, гріппер, збереження точок."""
+
+import pytest
+import yaml
+
+from rootbot.robot.arm import BelowFloorError, MockArm
+from rootbot.robot.gripper import MockGripper
+from rootbot.robot.jog import JogSession
+
+
+def session(tmp_path, pose=None):
+    arm = MockArm()
+    if pose:
+        arm.move_pose(pose)
+    return JogSession(arm, MockGripper(), speed_mm_s=50, points_file=tmp_path / "p.yaml")
+
+
+def test_keys_step_in_base_frame(tmp_path):
+    s = session(tmp_path)  # MockArm starts at [300, 0, 300, 180, 0, 0], step 5 mm
+    for key in "wwar":
+        s.move(key)
+    assert s.arm.tcp_pose() == [310, 5, 305, 180, 0, 0]
+    s.set_step("3")
+    s.move("f")
+    s.move("e")
+    assert s.arm.tcp_pose() == [310, 5, 285, 180, 0, 15]
+
+
+def test_gripper(tmp_path):
+    s = session(tmp_path)
+    assert s.gripper_to(1.0) == "gripper 1.000"
+    assert s.gripper_to(0.4) == "gripper 0.400"
+
+
+def test_tool_down_keeps_position_and_yaw(tmp_path):
+    s = session(tmp_path, [400, 10, 200, -89, 69, 143])
+    assert s.tool_down_target() == [400, 10, 200, 180, 0, 143]
+
+
+def test_saved_points_accumulate(tmp_path):
+    s = session(tmp_path)
+    s.save_point("corner_1")
+    s.move("w")
+    s.save_point("corner_2")
+    points = yaml.safe_load((tmp_path / "p.yaml").read_text())
+    assert list(points) == ["corner_1", "corner_2"]
+    assert points["corner_2"]["tcp_pose"][0] == 305
+    assert points["corner_1"]["gripper"] == 0.0
+
+
+def test_jog_stops_at_the_floor(tmp_path):
+    arm = MockArm(floor_z_mm=30)
+    arm.move_pose([300, 0, 33, 180, 0, 0])
+    s = JogSession(arm, MockGripper(), speed_mm_s=50, points_file=tmp_path / "p.yaml")
+    with pytest.raises(BelowFloorError):  # 33 - 5 = 28 < 30
+        s.move("f")
+    assert arm.tcp_pose()[2] == 33
