@@ -5,7 +5,8 @@
 
 Телефон має бути в тій самій Wi-Fi, що й ноутбук. Скрипт друкує посилання з кодом доступу:
 відкрити його на телефоні. Ctrl+C у терміналі: рука зупиняється, сервер закривається.
-Логіка кроків і збережених точок: robot/jog.py; сторінку можна відкрити й у браузері ноутбука.
+Логіка й стан пульта: robot/jog.py, HTTP: app/jog_api.py. Сторінку можна відкрити й у браузері
+ноутбука.
 """
 
 import argparse
@@ -15,11 +16,11 @@ from pathlib import Path
 
 import uvicorn
 
+from rootbot.app.jog_api import create_app
 from rootbot.config import ROOT, load_config
 from rootbot.robot.arm import MockArm, create_arm
 from rootbot.robot.gripper import MockGripper, create_gripper
 from rootbot.robot.jog import JogSession
-from rootbot.robot.jog_web import create_app
 
 PORT = 8001  # 8000 - API застосунку оператора
 
@@ -58,8 +59,7 @@ def main() -> None:
             uvicorn.run(app, host="0.0.0.0", port=a.port, log_level="warning")
     finally:
         arm.stop()  # рука могла рухатися, коли сервер закрили
-        if hasattr(arm, "close"):
-            arm.close()
+        arm.close()
 
 
 def lan_ip() -> str:

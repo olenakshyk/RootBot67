@@ -70,6 +70,8 @@ flowchart TB
   спільний об'єкт під `threading.Lock` ([ADR 0006](decisions/0006-operator-app.md)). Зараз це частина тієї самої
   програми; HTTP-сервер у фоновому потоці — заплановано. Вимоги й методи: [requirements/operator-server.md](requirements/operator-server.md).
   Код: [`app/operator_ui.py`](../src/rootbot/app/operator_ui.py).
+- **`jog_api`** — пульт руки для калібрування й налагодження (не частина гри): HTTP над `JogSession` (`robot/jog.py`)
+  і сторінка з кнопками, запуск `scripts/jog_phone.py`. Код: [`app/jog_api.py`](../src/rootbot/app/jog_api.py).
 
 ### game — правила бота: стан дошки + карта наказу → дії
 
