@@ -21,6 +21,7 @@ class FakeAPI:
         self.calls = []
         self.angles = list(START)
         self.pose = [431.2, 23.3, 201.9, -176.1, 18.2, -83.2]
+        self.tcp_offset = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
         self.connected = True
         self.disconnected = False
         self.state = 2  # як у справжнього SDK: значення з потоку звітів
@@ -370,6 +371,20 @@ def test_tcp_pose_and_ik():
     arm = xarm(FakeAPI())
     assert arm.tcp_pose() == [431.2, 23.3, 201.9, -176.1, 18.2, -83.2]
     assert arm.inverse_kinematics([10.0] * 6) == [1.0] * 6 + [0.0]  # 7 кутів
+
+
+def test_flange_pose_removes_the_tcp_offset():
+    api = FakeAPI()
+    api.pose = [400.0, 0.0, 300.0, 180.0, 0.0, 0.0]  # інструмент униз
+    api.tcp_offset = [0.0, 0.0, 120.0, 0.0, 0.0, 0.0]  # кінчик схвату на 120 мм від фланця
+    flange = xarm(api).flange_pose().to_xyz_rpy()
+    assert flange[:3] == pytest.approx((400, 0, 420))  # фланець вище кінчика
+    api.tcp_offset = [0.0] * 6
+    assert xarm(api).flange_pose().to_xyz_rpy()[:3] == pytest.approx((400, 0, 300))
+
+
+def test_mock_flange_pose_is_its_pose():
+    assert MockArm().flange_pose().to_xyz_rpy()[:3] == pytest.approx(MockArm().tcp_pose()[:3])
 
 
 def test_no_ik_is_error():

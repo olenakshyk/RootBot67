@@ -37,7 +37,7 @@ import cv2
 import yaml
 
 from rootbot.common.errors import FatalError
-from rootbot.common.types import ClearingId, Pose
+from rootbot.common.types import ClearingId
 from rootbot.config import ROOT
 from rootbot.robot.arm import Arm, ArmError
 from rootbot.robot.scan_poses import ScanPose, joint_step, load_scan_poses
@@ -115,11 +115,10 @@ class Scanner:
         return self._capture()
 
     def _capture(self) -> ScanFrame:
-        """Кадр з поточного місця разом з позою руки (arm.tcp_pose) у мить знімка: з неї Detector
-        рахує позу дошки. Це поза фланця, лише поки TCP offset в xArm Studio нульовий
+        """Кадр з поточного місця разом з позою фланця (arm.flange_pose) у мить знімка: з неї
+        Detector рахує позу дошки; TCP offset схвату на неї не впливає
         (docs/decisions/0008-camera-pose-from-flange.md)."""
-        arm_pose_in_base = Pose.from_xyz_rpy(*self.arm.tcp_pose())
-        return ScanFrame(self.camera.capture(), arm_pose_in_base)
+        return ScanFrame(self.camera.capture(), self.arm.flange_pose())
 
     def route(self, target: list[float]) -> list[list[float]]:
         """Кути, через які їхати до target: напряму або через початкову позу (рука не рухається)."""

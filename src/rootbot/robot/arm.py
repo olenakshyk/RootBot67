@@ -27,6 +27,7 @@ import time
 from typing import Any, Protocol
 
 from rootbot.common.errors import FatalError, TemporaryError
+from rootbot.common.types import Pose
 
 log = logging.getLogger(__name__)
 
@@ -118,6 +119,10 @@ class Arm(Protocol):
         """Поза кінця руки: x, y, z (мм), roll, pitch, yaw (градуси), система бази."""
         ...
 
+    def flange_pose(self) -> Pose:
+        """Поза фланця в системі основи: від неї рахується поза камери (ADR 0008)."""
+        ...
+
     def move_pose(self, pose: list[float], speed_mm_s: float | None = None) -> None:
         """Лінійний рух кінця руки в позу x, y, z, roll, pitch, yaw; повертається, коли стала."""
         ...
@@ -160,6 +165,9 @@ class MockArm:
 
     def tcp_pose(self) -> list[float]:
         return list(self._pose)
+
+    def flange_pose(self) -> Pose:
+        return Pose.from_xyz_rpy(*self._pose)  # TCP offset у mock нульовий
 
     def move_pose(self, pose: list[float], speed_mm_s: float | None = None) -> None:
         check_floor(pose, self.floor_z_mm, "move_pose")
@@ -222,6 +230,11 @@ class XArm:
         """Поточна поза кінця руки: x, y, z (мм), roll, pitch, yaw (градуси), система основи."""
         pose = self._call("get_position", is_radian=False)
         return [float(p) for p in pose[:6]]
+
+    def flange_pose(self) -> Pose:
+        """Поза фланця = поза TCP × обернений TCP offset з контролера (ADR 0008)."""
+        offset = [float(v) for v in self.api.tcp_offset[:6]]  # мм, градуси (is_radian=False)
+        return Pose.from_xyz_rpy(*self.tcp_pose()) @ Pose.from_xyz_rpy(*offset).inverse()
 
     def inverse_kinematics(self, pose: list[float]) -> list[float]:
         """Кути суглобів для пози кінця руки (обчислює контролер, рука не рухається)."""

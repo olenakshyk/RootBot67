@@ -13,10 +13,12 @@ source -> вниз до approach, повільно до grasp -> закрити 
 угору.
 
 Висоти — кінчиків пальців над площиною дошки; TCP вище на robot.tool_length_mm. Нижче підлоги
-(robot.floor_z_mm) рука не їде ніколи: це перевіряє сама рука, а тут висота захвату обрізається
-до підлоги. Без robot.floor_z_mm справжня рука не стартує (create_manipulator).
+(robot.floor_z_mm) рука не їде ніколи: правило одне — arm.check_floor. Найнижча поза задачі
+перевіряється ним до руху, тож задача нижче підлоги відхиляється (BelowFloorError), рука стоїть.
+Без robot.floor_z_mm справжня рука не стартує (create_manipulator).
 
-robot.mock: true — рухи лише в лозі (MockArm), поза дошки й захват не потрібні.
+Manipulator — інтерфейс (як Arm, Gripper): ArmManipulator рухає руку, MockManipulator
+(robot.mock: true) лише пише задачу в лог. Orchestrator не знає, який із них.
 
 Запас (SUPPLY) поки не переноситься: його точку має дати камера, як для галявини (Detector бачить
 планшет фракції, MovePlanner обирає кота й вільне місце), тоді задача прийде з двома точками.
@@ -26,11 +28,11 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Literal, Protocol
 
 from rootbot.common.errors import FatalError
 from rootbot.common.types import BoardPoint, PieceKind, Pose
-from rootbot.robot.arm import Arm
+from rootbot.robot.arm import Arm, check_floor
 from rootbot.robot.gripper import Gripper
 from rootbot.robot.transforms import board_point_to_pos_in_base
 
@@ -39,8 +41,6 @@ log = logging.getLogger(__name__)
 SUPPLY: Literal["supply"] = "supply"  # запас на планшеті фракції бота
 Location = BoardPoint | Literal["supply"]
 TOOL_DOWN = (180.0, 0.0)  # roll, pitch: інструмент дивиться вниз
-# robot.mock без пози дошки: дошка лежить кутом у початку основи (Z дошки — у стіл), рухи в лозі
-MOCK_BOARD_IN_BASE = Pose.from_xyz_rpy(0, 0, 0, 180, 0, 0)
 
 
 @dataclass(frozen=True)
@@ -91,26 +91,31 @@ class GraspSettings:
         )
 
 
-class Manipulator:
-    def __init__(
-        self, arm: Arm, gripper: Gripper, settings: GraspSettings, mock: bool = False
-    ) -> None:
-        """mock (robot.mock): рухи лише в лозі (MockArm, MockGripper) — без пози дошки
-        береться MOCK_BOARD_IN_BASE, а «нічого не взяли» не перевіряється."""
+class Manipulator(Protocol):
+    """Що вміє будь-який маніпулятор (ArmManipulator, MockManipulator, фейк у тестах)."""
+
+    def move(self, task: PieceMoveTask, board_in_base: Pose | None) -> None:
+        """Перенести одну фігурку. ManipulationError — відмова до руху, PickError — не взяли."""
+        ...
+
+
+class MockManipulator:
+    """robot.mock: true — лише лог, рука й гріппер не рухаються."""
+
+    def move(self, task: PieceMoveTask, board_in_base: Pose | None) -> None:
+        log.info(f"MockManipulator: {task.source} -> {task.target} ({task.kind.value})")
+
+
+class ArmManipulator:
+    def __init__(self, arm: Arm, gripper: Gripper, settings: GraspSettings) -> None:
         self.arm = arm
         self.gripper = gripper
         self.s = settings
-        self.mock = mock
 
     def move(self, task: PieceMoveTask, board_in_base: Pose | None) -> None:
         """Взяти фігурку в task.source і поставити в task.target. Усі перевірки — до руху."""
-        if board_in_base is None and self.mock:
-            board_in_base = MOCK_BOARD_IN_BASE
         if board_in_base is None:
             raise ManipulationError("board pose unknown: the last scan could not estimate it")
-        if SUPPLY in (task.source, task.target) and self.mock:
-            log.info(f"Manipulator (mock): {task.source} -> {task.target}, supply: only logged")
-            return
         if SUPPLY in (task.source, task.target):
             raise ManipulationError(
                 "supply point unknown: it must come from the camera like a clearing point"
@@ -118,6 +123,10 @@ class Manipulator:
         if task.kind not in self.s.close_position:
             raise ManipulationError(f"robot.grasp.close_position has no {task.kind.value}")
         assert isinstance(task.source, BoardPoint) and isinstance(task.target, BoardPoint)
+        lowest = min(self.s.grasp_mm, self.s.release_mm)
+        for point in (task.source, task.target):
+            pose = self._pose(point, lowest, board_in_base)
+            check_floor(pose, self.arm.floor_z_mm, "Manipulator")
         held = self.pick(task.source, task.kind, board_in_base)
         self.place(task.target, board_in_base)
         log.info(
@@ -132,7 +141,7 @@ class Manipulator:
         self.gripper.set_position(close)
         held = self.gripper.get_position()
         self._up(point, board_in_base)
-        if not self.mock and held <= close + self.s.empty_below:
+        if held <= close + self.s.empty_below:
             raise PickError(f"nothing in the gripper (closed to {held:.3f}, target {close})")
         return held
 
@@ -160,20 +169,16 @@ class Manipulator:
         )
 
     def _pose(self, point: BoardPoint, height_mm: float, board_in_base: Pose) -> list[float]:
-        """Поза TCP, коли кінчики пальців на height_mm над точкою дошки; не нижче підлоги."""
+        """Поза TCP, коли кінчики пальців на height_mm над точкою дошки."""
         x, y, z = board_point_to_pos_in_base(point, board_in_base, height_mm)
-        z += self.s.tool_length_mm
-        floor = self.arm.floor_z_mm
-        if floor is not None and z < floor:
-            log.info(f"Manipulator: z {z:.1f} below the floor, going to {floor:.1f} instead")
-            z = floor
-        return [x, y, z, *TOOL_DOWN, self.arm.tcp_pose()[5]]
+        return [x, y, z + self.s.tool_length_mm, *TOOL_DOWN, self.arm.tcp_pose()[5]]
 
 
 def create_manipulator(cfg: dict, arm: Arm, gripper: Gripper) -> Manipulator:
-    """Manipulator за config. Справжня рука без robot.floor_z_mm — FatalError на старті: без
-    підлоги захват міг би вдарити пальцями в дошку."""
-    r = cfg["robot"]
-    if not r.get("mock", False) and arm.floor_z_mm is None:
+    """Manipulator за config: robot.mock -> MockManipulator. Справжня рука без robot.floor_z_mm —
+    FatalError на старті: без підлоги захват міг би вдарити пальцями в дошку."""
+    if cfg["robot"].get("mock", False):
+        return MockManipulator()
+    if arm.floor_z_mm is None:
         raise FatalError("robot.floor_z_mm is not set: measure the floor in jog_phone.py first")
-    return Manipulator(arm, gripper, GraspSettings.from_cfg(cfg), mock=r.get("mock", False))
+    return ArmManipulator(arm, gripper, GraspSettings.from_cfg(cfg))
