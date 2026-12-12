@@ -183,9 +183,9 @@ def test_main_connects_gripper_passes_it_to_manipulator_and_releases_at_exit(tmp
     manipulator_grippers = []
     real_create_manipulator = main_mod.create_manipulator
 
-    def create_manipulator(cfg, arm, grip):
+    def create_manipulator(cfg, arm, grip, **kw):
         manipulator_grippers.append(grip)
-        return real_create_manipulator(cfg, arm, grip)
+        return real_create_manipulator(cfg, arm, grip, **kw)
 
     monkeypatch.setattr(main_mod, "create_gripper", lambda cfg: gripper)
     monkeypatch.setattr(main_mod, "create_manipulator", create_manipulator)
@@ -200,9 +200,9 @@ def test_main_creates_mock_gripper_from_config(tmp_path, monkeypatch):
     grippers = []
     real_create_manipulator = main_mod.create_manipulator
 
-    def create_manipulator(cfg, arm, grip):
+    def create_manipulator(cfg, arm, grip, **kw):
         grippers.append(grip)
-        return real_create_manipulator(cfg, arm, grip)
+        return real_create_manipulator(cfg, arm, grip, **kw)
 
     monkeypatch.setattr(main_mod, "create_manipulator", create_manipulator)
     monkeypatch.setattr(main_mod, "create_operator_server", _server_with_end_game)

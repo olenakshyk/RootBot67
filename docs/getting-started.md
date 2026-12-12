@@ -40,12 +40,10 @@ camera:
   folder: data/samples   # свої кадри дошки (.jpg / .png)
 ```
 
-Ще потрібні дві речі, яких у git немає:
-
-- кадри дошки в `data/samples` (тека з `camera.folder`);
-- еталон дошки `data/reference/board_autumn.png` разом з `board_autumn.yaml` поруч (`board.reference_image`).
-  Його робить один раз скрипт `scripts/make_board_reference.py`
-  ([vision.md → V1](vision.md#v1-дошка-й-планшет-бота)):
+Ще потрібні кадри дошки в `data/samples` (тека з `camera.folder`) — їх у git немає.
+Еталон дошки `data/reference/board_autumn.png` разом з `board_autumn.yaml` поруч (`board.reference_image`)
+уже в git. Перезняти його (змінилися світло, камера чи дошка) — скриптом `scripts/make_board_reference.py`
+([vision.md → V1](vision.md#v1-дошка-й-планшет-бота)):
 
 ```bash
 python scripts/make_board_reference.py --image <фото дошки згори> --name board_autumn
@@ -71,7 +69,7 @@ python -m rootbot.app.main
 ├── tests/                  # pytest-тести (структура повторює src/rootbot), сценарії бота в tests/game/scenarios/
 ├── hardware/               # CAD пальців захвату, кріплення камери, схема розміщення
 ├── docs/                   # Документація проєкту
-├── data/                   # Кадри, еталони дошки, датасети (не в git)
+├── data/                   # Кадри, еталони дошки, датасети (не в git, крім еталона дошки data/reference/)
 └── models/                 # Натреновані ваги моделей (не в git)
 ```
 

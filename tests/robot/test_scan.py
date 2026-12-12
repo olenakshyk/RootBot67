@@ -5,7 +5,7 @@ import pytest
 import yaml
 
 from rootbot.common.errors import FatalError
-from rootbot.common.types import BoardPoint, ClearingId
+from rootbot.common.types import BoardPoint, ClearingId, Pose
 from rootbot.robot.arm import ArmError
 from rootbot.robot.scan import Scanner, create_scanner
 from rootbot.robot.scan_poses import ScanPose
@@ -36,6 +36,9 @@ class FakeArm:
 
     def move_joints(self, joints, speed_deg_s=None):
         self.moves.append(joints)
+
+    def flange_pose(self):
+        return Pose.from_xyz_rpy(300.0, 0.0, 400.0, 180.0, 0.0, float(self.joints()[0]))
 
 
 def pose(name, n, x0, x1, clearings):
@@ -75,6 +78,8 @@ def test_board_scan_is_one_frame_from_the_start_pose():
     assert len(frames) == 1
     assert names(arm) == ["start"]
     assert s.camera.shots == [POSES[0].joints]  # кадр після руху, а не до
+    # поза руки в мить знімка: з неї Detector рахує позу дошки
+    assert frames[0].arm_pose_in_base.to_xyz_rpy()[:3] == pytest.approx((300, 0, 400))
 
 
 def test_not_visible_greedily_covers_the_uncovered_part():
