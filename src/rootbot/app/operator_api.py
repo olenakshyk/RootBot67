@@ -22,10 +22,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from rootbot.app.operator_ui import OperatorServer, SignalRejected
+from rootbot.app.operator_ui import InvalidSignal, OperatorServer, SignalRejected
 from rootbot.common.errors import TemporaryError
 from rootbot.common.types import OrderCard, Suit
-from rootbot.game.marquise_bot import DIE_FACES
 
 log = logging.getLogger(__name__)
 
@@ -63,6 +62,11 @@ def create_app(server: OperatorServer, cors_origins: list[str] | None = None) ->
         # бот зараз чекає іншого сигналу (FR-S5) або вже прийняв цей (подвійний тап, FR-S6)
         return JSONResponse({"detail": str(e)}, status_code=HTTPStatus.CONFLICT)
 
+    @app.exception_handler(InvalidSignal)
+    def invalid(request: Request, e: InvalidSignal) -> JSONResponse:
+        # сигнал хибний сам по собі (напр. кидок поза 0..game.die_max): як хибне тіло
+        return JSONResponse({"detail": str(e)}, status_code=HTTPStatus.UNPROCESSABLE_ENTITY)
+
     @app.post("/signals/your-turn", status_code=accepted)
     def your_turn() -> None:
         server.your_turn()
@@ -75,10 +79,6 @@ def create_app(server: OperatorServer, cors_origins: list[str] | None = None) ->
     def card_given() -> None:
         server.card_given()
 
-    @app.post("/signals/keep-removed", status_code=accepted)
-    def keep_removed() -> None:
-        server.keep_removed()
-
     @app.post("/signals/order-card", status_code=accepted)
     def order_card(card: OrderCardIn) -> None:
         try:
@@ -89,10 +89,6 @@ def create_app(server: OperatorServer, cors_origins: list[str] | None = None) ->
 
     @app.post("/signals/dice", status_code=accepted)
     def dice(roll: DiceIn) -> None:
-        if any(r not in DIE_FACES for r in roll.rolls):
-            raise HTTPException(
-                HTTPStatus.UNPROCESSABLE_ENTITY, f"rolls must be in 0..{DIE_FACES[-1]}"
-            )
         server.dice_rolled(roll.rolls, roll.vagabond_swords)
 
     @app.get("/state")

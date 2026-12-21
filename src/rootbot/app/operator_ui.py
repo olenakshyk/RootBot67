@@ -50,14 +50,6 @@ class CardGiven:
 
 
 @dataclass(frozen=True)
-class KeepRemoved:
-    """Keep знищено під час ходу людини (тимчасово: AUT-13).
-
-    Камера не відрізняє «Keep знято» від «Keep не побачила», тому без сигналу бот пам'ятає старий.
-    """
-
-
-@dataclass(frozen=True)
 class OrderCardRevealed:
     """Відкрита карта наказу. Тимчасово її вводить людина (AUT-1)."""
 
@@ -72,7 +64,7 @@ class DiceRolled:
     vagabond_swords: int | None = None  # непошкоджені мечі, якщо захищається Бродяга
 
 
-Signal = YourTurn | EndGame | CardGiven | KeepRemoved | OrderCardRevealed | DiceRolled
+Signal = YourTurn | EndGame | CardGiven | OrderCardRevealed | DiceRolled
 
 
 class WaitingFor(Enum):
@@ -84,7 +76,7 @@ class WaitingFor(Enum):
 
 
 ACCEPTED_SIGNALS: dict[WaitingFor | None, tuple[type[Signal], ...]] = {
-    WaitingFor.YOUR_TURN: (YourTurn, CardGiven, KeepRemoved),
+    WaitingFor.YOUR_TURN: (YourTurn, CardGiven),
     WaitingFor.ORDER_CARD: (OrderCardRevealed,),
     WaitingFor.DICE: (DiceRolled,),
 }
@@ -96,6 +88,10 @@ ANSWERS: tuple[type[Signal], ...] = (YourTurn, OrderCardRevealed, DiceRolled)
 
 class SignalRejected(ValueError):
     """Сигнал прийшов, коли бот чекає іншого; обробник HTTP повертає застосунку помилку."""
+
+
+class InvalidSignal(SignalRejected):
+    """Сигнал некоректний сам по собі (напр. кидок поза 0..die_max), байдуже, чого бот чекає."""
 
 
 _KEEP: Any = object()
@@ -131,9 +127,6 @@ class OperatorServer:
     def card_given(self) -> None:
         self._accept(CardGiven())
 
-    def keep_removed(self) -> None:
-        self._accept(KeepRemoved())
-
     def order_card(self, card: OrderCard) -> None:
         """Приймає карту наказу. Масті перевіряє сам OrderCard: некоректну карту не створити."""
         self._accept(OrderCardRevealed(card))
@@ -141,7 +134,7 @@ class OperatorServer:
     def dice_rolled(self, rolls: Sequence[int], vagabond_swords: int | None = None) -> None:
         """Приймає кидок: два цілі 0..die_max, мечі Бродяги — None або ціле >= 0.
 
-        Список із JSON стає кортежем. Некоректний кидок піднімає SignalRejected з описом, що не так.
+        Список із JSON стає кортежем. Некоректний кидок піднімає InvalidSignal з описом, що не так.
         """
         self._check_dice(rolls, vagabond_swords)
         self._accept(DiceRolled((rolls[0], rolls[1]), vagabond_swords))
@@ -191,13 +184,13 @@ class OperatorServer:
     def _check_dice(self, rolls: Sequence[int], vagabond_swords: int | None) -> None:
         valid_die = range(self._die_max + 1)
         if len(rolls) != 2 or not all(type(r) is int and r in valid_die for r in rolls):
-            raise SignalRejected(
+            raise InvalidSignal(
                 f"DiceRolled rejected: need 2 integers 0..{self._die_max}, got {rolls!r}"
             )
         if vagabond_swords is not None and not (
             type(vagabond_swords) is int and vagabond_swords >= 0
         ):
-            raise SignalRejected(
+            raise InvalidSignal(
                 f"DiceRolled rejected: vagabond_swords must be >= 0, got {vagabond_swords!r}"
             )
 

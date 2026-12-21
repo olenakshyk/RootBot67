@@ -10,7 +10,6 @@ from rootbot.app.operator_ui import (
     CardGiven,
     DiceRolled,
     EndGame,
-    KeepRemoved,
     OperatorServer,
     OrderCardRevealed,
     WaitingFor,
@@ -44,9 +43,9 @@ def signals(server):
 
 def test_simple_signals_in_order(client, server):
     waiting(server, WaitingFor.YOUR_TURN)
-    for path in ("card-given", "keep-removed", "your-turn", "end-game"):
+    for path in ("card-given", "your-turn", "end-game"):
         assert client.post(f"/signals/{path}").status_code == 202
-    assert signals(server) == [CardGiven(), KeepRemoved(), YourTurn(), EndGame()]
+    assert signals(server) == [CardGiven(), YourTurn(), EndGame()]
 
 
 def test_signal_not_awaited_is_409(client, server):
