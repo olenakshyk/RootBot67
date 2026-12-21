@@ -8,6 +8,7 @@ dist/
 
 # Virtual environments
 .venv/
+.venv
 venv/
 env/
 
@@ -44,6 +45,8 @@ data/*
 !data/.gitkeep
 models/*
 !models/.gitkeep
+runs/
+.gpu-env/
 *.pt
 *.pth
 *.onnx
@@ -53,3 +56,6 @@ logs/
 *.log
 *.mp4
 *.avi
+.label-env/
+notebooks/learn_cv/data/
+.ipynb_checkpoints/
