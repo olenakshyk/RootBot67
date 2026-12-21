@@ -8,6 +8,7 @@ from rootbot.common.types import Faction, PieceKind
 from rootbot.config import load_config
 from rootbot.vision.piece_detector_model import (
     StubPieceDetectorModel,
+    YoloPieceDetectorModel,
     create_piece_detector_model,
     parse_classes,
     to_boxes,
@@ -53,3 +54,23 @@ def test_factory():
         create_piece_detector_model(config(type="yolo", weights="no/such/weights.pt"))
     with pytest.raises(FatalError, match="unknown"):
         create_piece_detector_model(config(type="magic"))
+
+
+class _RecordingYolo:
+    """Замість ultralytics.YOLO: запам'ятовує аргументи predict."""
+
+    def __init__(self):
+        self.kwargs = {}
+
+    def predict(self, frames, **kwargs):
+        self.kwargs = kwargs
+        return []
+
+
+def test_yolo_predicts_at_configured_image_size():
+    model = YoloPieceDetectorModel.__new__(YoloPieceDetectorModel)  # без torch і ваг
+    model.device, model.min_confidence = "cpu", 0.4
+    model.imgsz = load_config()["vision"]["piece_model"]["imgsz"]
+    model._model = _RecordingYolo()
+    model.detect([np.zeros((8, 8, 3), dtype=np.uint8)])
+    assert model._model.kwargs["imgsz"] == 1280

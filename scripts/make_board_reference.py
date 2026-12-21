@@ -1,7 +1,8 @@
 r"""Еталон дошки (або планшета бота): знімок -> вид строго зверху з відомим масштабом у мм.
 
-1. Вирівняти знімок. Фото: клікнути 4 кути дошки (або передати їх у --corners), і знімок
-   розтягується в прямокутник за розмірами в мм. Скан, уже обрізаний по краях: --aligned.
+1. Вирівняти знімок. Фото: клікнути 4 кути дошки (або передати їх у --corners; --corners auto —
+   їх знаходить find_corners: світла дошка на темному столі), і знімок розтягується
+   в прямокутник за розмірами в мм. Скан, уже обрізаний по краях: --aligned.
 2. Привести до масштабу board.warp_px_per_mm, зберегти <name>.png + <name>.yaml.
 3. Перевірити: <name>_check.png — кола галявин з карти поверх еталона; і пошук еталона на
    кадрах з --frames (за замовчуванням camera.folder) -> <name>_frames/.
@@ -9,6 +10,7 @@ r"""Еталон дошки (або планшета бота): знімок -> 
     python scripts/make_board_reference.py --image <фото> --name board_autumn
     python scripts/make_board_reference.py --image <фото> \
         --corners 412 388 3610 352 3702 2810 330 2875
+    python scripts/make_board_reference.py --image <фото> --corners auto
     python scripts/make_board_reference.py --image <скан> --name bot_board \
         --size-mm 280 210 --aligned
 
@@ -31,7 +33,7 @@ import yaml
 
 from rootbot.config import ROOT, load_config
 from rootbot.vision.board_detector import BoardDetector
-from rootbot.vision.board_reference import Corners, to_scale, warp_to_board
+from rootbot.vision.board_reference import Corners, find_corners, to_scale, warp_to_board
 from rootbot.vision.camera import FolderCamera
 
 RED = (0, 0, 255)
@@ -77,6 +79,22 @@ def click_corners(img: np.ndarray) -> Corners:
     return corners
 
 
+def parse_corners(values: list[str], image: np.ndarray) -> Corners:
+    """--corners: `auto` або 8 чисел x y (TL, TR, BR, BL) -> кути в пікселях знімка."""
+    if values == ["auto"]:
+        corners = find_corners(image)
+        if corners is None:
+            raise SystemExit("board corners not found; pass --corners with 8 numbers or click them")
+        return corners
+    if len(values) != 8:
+        raise SystemExit("--corners: expected 'auto' or 8 numbers x y (TL TR BR BL)")
+    try:
+        xy = [float(v) for v in values]
+    except ValueError as e:
+        raise SystemExit(f"--corners: {e}") from e
+    return [(xy[i], xy[i + 1]) for i in range(0, 8, 2)]
+
+
 def check_clearings(ref: np.ndarray, map_file: Path, px_per_mm: float) -> np.ndarray:
     """Кола галявин з карти поверх еталона: якщо не лягли на галявини, еталон повернутий."""
     check = ref.copy()
@@ -100,6 +118,7 @@ def check_on_frames(
         ransac_reproj_px=params["ransac_reproj_px"],
         min_inliers=params["min_inliers"],
         min_homography_det=params["min_homography_det"],
+        min_ncc=params["min_ncc"],
     )
     camera = FolderCamera(folder)
     out.mkdir(parents=True, exist_ok=True)
@@ -148,11 +167,10 @@ def main() -> None:
     ap.add_argument("--px-per-mm", type=float, default=cfg["board"]["warp_px_per_mm"])
     ap.add_argument(
         "--corners",
-        type=float,
-        nargs=8,
+        nargs="+",
         metavar="XY",
         help="4 board corners on the image, px: x y of top-left, top-right, bottom-right, "
-        "bottom-left (instead of clicking)",
+        "bottom-left (instead of clicking), or 'auto' to find them (light board, dark table)",
     )
     ap.add_argument(
         "--aligned", action="store_true", help="image is already top-down and cropped (a scan)"
@@ -187,7 +205,8 @@ def main() -> None:
         ref = to_scale(img, a.size_mm, a.px_per_mm)
     else:
         if a.corners:
-            corners = [(a.corners[i], a.corners[i + 1]) for i in range(0, 8, 2)]
+            corners = parse_corners(a.corners, img)
+            print(f"corners (TL TR BR BL): {[(round(x, 1), round(y, 1)) for x, y in corners]}")
         else:
             corners = click_corners(img)
         ref = warp_to_board(img, corners, a.size_mm, a.px_per_mm)
