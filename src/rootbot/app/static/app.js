@@ -55,7 +55,7 @@ function useSender(state, offline, toast) {
     return () => clearTimeout(t);
   }, [sentKey]);
 
-  // note: сигнал без відповіді бота (карта, Keep): лише сповіщення, кнопки не блокуються
+  // note: сигнал без відповіді бота (карта): лише сповіщення, кнопки не блокуються
   const send = async (name, body, note) => {
     if (offline) return false;
     setInflight(true);
@@ -174,8 +174,6 @@ function App() {
   const [toast, showToast] = useToast();
   const sender = useSender(state, offline, showToast);
   const [ending, setEnding] = useState(false);
-  // Keep знищено: сервер каже keep_destroyed; локально — одразу після сигналу, до наступного опитування
-  const [keepSent, setKeepSent] = useState(false);
   const botRef = useRef(null);
 
   const view = viewOf(state);
@@ -188,11 +186,6 @@ function App() {
   useEffect(() => {
     if (time) setSkyTime(time);
   }, [time]);
-
-  // нова партія — новий Keep
-  useEffect(() => {
-    if (view === "game_over") setKeepSent(false);
-  }, [view]);
 
   return html`
     <div class="app">
@@ -216,8 +209,6 @@ function App() {
         html`<${OtherSignals}
           sender=${sender}
           disabled=${offline}
-          keepGone=${keepSent || state.keep_destroyed}
-          onKeepDestroyed=${() => setKeepSent(true)}
           onEndGame=${() => setEnding(true)}
         />`}
       </div>

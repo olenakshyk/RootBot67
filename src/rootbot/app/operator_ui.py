@@ -59,14 +59,6 @@ class StandAndDeliver:
 
 
 @dataclass(frozen=True)
-class KeepRemoved:
-    """Keep знищено під час ходу людини (тимчасово: AUT-13).
-
-    Камера не відрізняє «Keep знято» від «Keep не побачила», тому без сигналу бот пам'ятає старий.
-    """
-
-
-@dataclass(frozen=True)
 class OrderCardRevealed:
     """Відкрита карта наказу. Тимчасово її вводить людина (AUT-1)."""
 
@@ -90,7 +82,6 @@ Signal = (
     | CardGiven
     | BrutalTactics
     | StandAndDeliver
-    | KeepRemoved
     | OrderCardRevealed
     | DiceRolled
 )
@@ -129,7 +120,6 @@ class BotStatus:
     message: str = ""  # що зробити людям (зняти фігурки, добрати карти)
     error: str | None = None  # остання помилка, якщо потрібна допомога
     battle: BattleInfo | None = None  # поточний бій, поки waiting_for == "dice"
-    keep_destroyed: bool = False  # Keep не відбудовують: застосунок ховає кнопку «Keep знищено»
     winner: Faction | None = None  # хто набрав win_points (None, якщо гру завершив оператор)
     notice: Notice | None = None  # повідомлення бота (наприклад, ПО на Світанку), поки бот чекає
     # поки waiting_for == "order_card": скільки карт Розкладу ще не відкрито в цьому ході
@@ -162,9 +152,6 @@ class OperatorServer:
 
     def stand_and_deliver(self) -> None:
         self._signals.put(StandAndDeliver())
-
-    def keep_removed(self) -> None:
-        self._signals.put(KeepRemoved())
 
     def order_card(self, card: OrderCard) -> None:
         self._signals.put(OrderCardRevealed(card))

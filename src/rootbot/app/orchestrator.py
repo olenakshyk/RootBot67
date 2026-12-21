@@ -25,7 +25,6 @@ from rootbot.app.operator_ui import (
     CardGiven,
     DiceRolled,
     EndGame,
-    KeepRemoved,
     NewGame,
     Notice,
     OperatorServer,
@@ -305,9 +304,6 @@ class ReadSignals(Step):
                 case StandAndDeliver():
                     points = self.o.game["cards"]["stand_and_deliver_points"]
                     ctx.bonus_scores.append(bot.stand_and_deliver(points=points))
-                case KeepRemoved():  # тимчасово: AUT-13
-                    ctx.state.keep_clearing = None
-                    self.o.status(keep_destroyed=True)
                 case OrderCardRevealed(card=card):
                     ctx.order_cards.append(card)
                 case DiceRolled():
@@ -462,7 +458,6 @@ class Battles(Step):
             if result.keep_lost:
                 state.keep_clearing = None
                 message += "; remove the Keep"  # тимчасово: AUT-8
-                o.status(keep_destroyed=True)
             o.status(step="daylight: battle", waiting_for=None, message=message, battle=None)
             ctx.tasks += o.planner.remove(battle.clearing, result.bot_warriors_lost)
             ctx.battle_index += 1
