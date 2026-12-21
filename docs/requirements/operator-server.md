@@ -2,15 +2,15 @@
 
 Бекенд для застосунку оператора ([ADR 0006](../decisions/0006-operator-app.md),
 [architecture.md → app](../architecture.md#app--точка-входу-й-оркестратор-партії)).
-Код: [`app/operator_ui.py`](../../src/rootbot/app/operator_ui.py). Хто ці сигнали обробляє: [orchestrator.md](orchestrator.md).
+Код: [`app/operator_ui.py`](../../src/rootbot/app/operator_ui.py) (сигнали й стан),
+[`app/operator_api.py`](../../src/rootbot/app/operator_api.py) (HTTP API). Хто ці сигнали обробляє: [orchestrator.md](orchestrator.md).
 
 Застосунок — майже пульт керування ботом. Що автономніший робот, то менше сигналів потрібно; поки сервер мусить бути.
 Що з цього має перейти до робота: [autonomy.md](../autonomy.md).
-Шляхи API, конфігурація й залежності сервера ще не визначені.
 
 ## Методи
 
-Для застосунку (їх викликатимуть обробники HTTP):
+Для застосунку (їх викликають обробники HTTP, див. [HTTP API](#http-api)):
 
 | Метод | Сигнал | Навіщо | Автономно |
 | --- | --- | --- | --- |
@@ -23,6 +23,48 @@
 
 Для `Orchestrator`: `next_signal()` — наступний сигнал без очікування, `set_status(step=..., waiting_for=..., scores=..., message=..., error=...)` — замінити передані поля стану.
 
+## HTTP API
+
+FastAPI + uvicorn у фоновому потоці програми (`main` запускає його після створення `OperatorServer` і зупиняє
+при завершенні). Опис для перевірки руками: `http://<ноутбук>:8000/docs` (Swagger UI від FastAPI).
+
+| Шлях | Метод | Тіло (JSON) | Відповідь |
+| --- | --- | --- | --- |
+| `POST /signals/your-turn` | `your_turn()` | — | `202` |
+| `POST /signals/end-game` | `end_game()` | — | `202` |
+| `POST /signals/card-given` | `card_given()` | — | `202` |
+| `POST /signals/order-card` | `order_card(card)` | `{"suit": "fox", "craft_cost": ["mouse", "any"]}` | `202` |
+| `POST /signals/dice` | `dice_rolled(rolls, vagabond_swords)` | `{"rolls": [3, 0], "vagabond_swords": null}` | `202` |
+| `GET /state` | `current_state()` | — | `200`, стан (нижче) |
+
+- `suit`: `fox` / `rabbit` / `mouse` / `bird`; `craft_cost`: значення з `fox` / `rabbit` / `mouse` / `any`
+  («?», зокрема 4 × `any`), порожній чи відсутній — немає вартості крафту.
+- `rolls`: два кубики `0..game.die_max` (`0..3`), порядок неважливий; `vagabond_swords` (≥ 0) лише якщо захищається Бродяга.
+- Хибне тіло → `422`, сигнал у чергу не потрапляє.
+- Бот зараз чекає іншого сигналу (FR-S5, FR-S6) → `409`, у `detail` — що відхилено й чого бот чекає.
+- `202`: сигнал прийнято в чергу; що з ним зробив бот, видно з `GET /state`.
+
+Відповідь `GET /state`:
+
+```json
+{
+  "step": "idle",
+  "waiting_for": "your_turn",
+  "scores": {"marquise_bot": 7, "eyrie": 3},
+  "message": "",
+  "error": null
+}
+```
+
+Ключі `scores` — значення `Faction` (`marquise_bot`, `eyrie`, `alliance`, `vagabond`).
+
+Конфігурація: `config/default.yaml` → `operator_server`: `host` (типово `0.0.0.0`, щоб застосунок на телефоні в
+тій самій Wi-Fi мережі бачив сервер), `port` (`8000`; `0` — будь-який вільний, для тестів), `cors_origins`
+(вебсторінки, яким браузер дозволить звертатися до API), `start_timeout_s`. Порт зайнятий → `TemporaryError`,
+`main` повторює спробу (`startup.retries`).
+
+Залежності: `fastapi`, `uvicorn` (основні), `httpx` (dev, для `TestClient` у тестах).
+
 ## Функціональні вимоги (FR)
 
 | ID | Вимога |
@@ -33,8 +75,8 @@
 | FR-S4 | Можлива фізична червона кнопка (ESP32), що надсилає ті самі сигнали ([ADR 0006](../decisions/0006-operator-app.md)). |
 | FR-S5 | Приймає лише сигнал, якого бот чекає зараз: `EndGame` — завжди; `WaitingFor.YOUR_TURN` → `YourTurn`, `CardGiven` (лише в хід людей); `ORDER_CARD` → `OrderCardRevealed`; `DICE` → `DiceRolled`. Будь-який інший сигнал (зокрема коли `waiting_for` порожнє, бот зайнятий) відхиляє з `SignalRejected` — застосунок отримує помилку. |
 | FR-S6 | Прийнявши `YourTurn`, `OrderCardRevealed` чи `DiceRolled`, одразу ставить `waiting_for = None`: повторне натискання (подвійний тап) відхиляється. Перевірка, постановка в чергу й скидання — одна атомарна дія під замком. |
-| FR-S7 | `dice_rolled` перевіряє кидок до черги: рівно два цілі значення `0..die_max` (`game.die_max` у конфігу; список із JSON стає кортежем), `vagabond_swords` — порожнє або ціле `>= 0`. Некоректний кидок відхиляє з `SignalRejected`. |
-| FR-S8 | `order_card` перевіряє карту до черги: масть не `ANY` (це лише «?» у вартості крафту), у вартості крафту немає `BIRD`. Некоректну карту відхиляє з `SignalRejected`. |
+| FR-S7 | `dice_rolled` перевіряє кидок до черги: рівно два цілі значення `0..die_max` (`game.die_max` у конфігу; список із JSON стає кортежем), `vagabond_swords` — порожнє або ціле `>= 0`. Некоректний кидок відхиляє з `InvalidSignal` (підклас `SignalRejected`, HTTP → `422`). |
+| FR-S8 | Карта наказу коректна ще до черги: `OrderCard` сам перевіряє, що масть не `ANY` (це лише «?» у вартості крафту), а у вартості крафту немає `BIRD` (`ValueError`, HTTP → `422`). |
 
 ## Нефункціональні вимоги (NFR)
 
