@@ -39,11 +39,14 @@ class FakeAPI:
     def get_servo_angle(self, is_radian):
         return self._code("get_servo_angle"), self.angles + [0.0]  # SDK дає ще й 8-й
 
-    def set_servo_angle(self, angle, speed, mvacc, wait, is_radian):
+    def set_servo_angle(self, angle, speed, mvacc, wait, timeout, is_radian):
         self.calls.append(("set_servo_angle", angle, speed, wait))
+        self.timeout = timeout
         if "set_servo_angle" in self.fail:
             self.error_code = 31  # напр. зіткнення
             return 1
+        if "set_servo_angle timeout" in self.fail:
+            return 100  # SDK: APIState.WAIT_FINISH_TIMEOUT
         self.angles = list(angle)
         return 0
 
@@ -60,7 +63,7 @@ class FakeAPI:
 
 
 def xarm(api, **kw):
-    return XArm(api, speed_deg_s=20, acc_deg_s2=200, **kw)
+    return XArm(api, speed_deg_s=20, acc_deg_s2=200, move_timeout_s=60, **kw)
 
 
 def test_enables_motion_in_position_mode():
@@ -87,6 +90,13 @@ def test_move_joints_waits_with_default_or_given_speed():
     moves = [c for c in api.calls if c[0] == "set_servo_angle"]
     assert moves == [("set_servo_angle", target, 20, True), ("set_servo_angle", START, 10, True)]
     assert arm.joints() == START
+    assert api.timeout == 60
+
+
+def test_move_not_finished_in_time_is_error():
+    arm = xarm(FakeAPI(fail={"set_servo_angle timeout"}))
+    with pytest.raises(ArmError, match="did not finish in 60 s"):
+        arm.move_joints([0.0] * 7)
 
 
 def test_failed_move_is_error_with_controller_code():
@@ -130,6 +140,12 @@ def test_tcp_pose_and_ik():
 def test_no_ik_is_error():
     with pytest.raises(ArmError, match="get_inverse_kinematics failed"):
         xarm(FakeAPI(fail={"get_inverse_kinematics"})).inverse_kinematics([0.0] * 6)
+
+
+def test_close_disconnects():
+    api = FakeAPI()
+    xarm(api).close()
+    assert api.disconnected
 
 
 def test_mock_arm_remembers_joints():

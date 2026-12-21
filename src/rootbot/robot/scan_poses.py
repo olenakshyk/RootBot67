@@ -18,6 +18,8 @@ from rootbot.vision.board_mask import BoardMask
 
 Pose = list[float]  # x, y, z (мм), roll, pitch, yaw (градуси) у системі основи робота
 
+POSE_KEYS = ("name", "joints", "sees", "clearings")  # що Scanner бере з пози бібліотеки
+
 
 def candidate_poses(
     start: Pose, *, shift_mm: float, lift_mm: float, tilt_deg: float
@@ -95,9 +97,18 @@ class ScanPose:
 def load_scan_poses(path: Path) -> list[ScanPose]:
     """Бібліотека поз у порядку з файлу (перша — початкова).
 
-    ValueError, якщо в позі не JOINTS кутів або назви повторюються (Scanner розрізняє їх за назвою).
+    ValueError, якщо в позі бракує ключів, не JOINTS кутів або назви повторюються
+    (Scanner розрізняє їх за назвою).
     """
     data = yaml.safe_load(path.read_text()) or {}
+    entries = data.get("poses") or []
+    missing = [
+        f"pose {p.get('name', i)!r}: no {', '.join(keys)}"
+        for i, p in enumerate(entries)
+        if (keys := [k for k in POSE_KEYS if k not in p])
+    ]
+    if missing:
+        raise ValueError(f"{path}: " + "; ".join(missing))
     poses = [
         ScanPose(
             name=p["name"],
@@ -105,7 +116,7 @@ def load_scan_poses(path: Path) -> list[ScanPose]:
             sees=[BoardPoint(float(x), float(y)) for x, y in p["sees"]],
             clearings=frozenset(ClearingId(c) for c in p["clearings"]),
         )
-        for p in data.get("poses") or []
+        for p in entries
     ]
     names = [p.name for p in poses]
     errors = [

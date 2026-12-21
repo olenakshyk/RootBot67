@@ -119,9 +119,7 @@ def main() -> None:
         print("\nstopped: the arm stays where it is (move it by hand or in xArm Studio)")
         raise
     finally:
-        camera_close = getattr(camera, "close", None)
-        if camera_close:
-            camera_close()
+        camera.close()
         arm.close()
 
     if "start" not in masks:

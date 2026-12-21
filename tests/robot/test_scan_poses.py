@@ -51,6 +51,14 @@ def test_library_pose_needs_seven_joints(tmp_path):
         load_scan_poses(path)
 
 
+def test_library_pose_without_keys_is_value_error(tmp_path):
+    path = library(tmp_path, [{"name": "a", "joints": [0] * 7}, {"joints": [0] * 7}])
+    with pytest.raises(
+        ValueError, match="'a': no sees, clearings; pose 1: no name, sees, clearings"
+    ):
+        load_scan_poses(path)
+
+
 def test_library_pose_names_are_unique(tmp_path):
     pose = {"name": "a", "joints": [0] * 7, "sees": [], "clearings": []}
     with pytest.raises(ValueError, match="'a' is repeated"):
