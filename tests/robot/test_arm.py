@@ -36,6 +36,26 @@ class FakeAPI:
         self.calls.append(("set_state", state))
         return self._code("set_state")
 
+    def set_tcp_offset(self, offset, is_radian):
+        self.calls.append(("set_tcp_offset", offset))
+        return self._code("set_tcp_offset")
+
+    def set_tcp_load(self, weight, center_of_gravity):
+        self.calls.append(("set_tcp_load", weight, center_of_gravity))
+        return self._code("set_tcp_load")
+
+    def set_collision_sensitivity(self, value):
+        self.calls.append(("set_collision_sensitivity", value))
+        return self._code("set_collision_sensitivity")
+
+    def set_reduced_tcp_boundary(self, boundary):
+        self.calls.append(("set_reduced_tcp_boundary", boundary))
+        return self._code("set_reduced_tcp_boundary")
+
+    def set_fence_mode(self, on):
+        self.calls.append(("set_fence_mode", on))
+        return self._code("set_fence_mode")
+
     def get_servo_angle(self, is_radian):
         return self._code("get_servo_angle"), self.angles + [0.0]  # SDK дає ще й 8-й
 
@@ -70,6 +90,32 @@ def test_enables_motion_in_position_mode():
     api = FakeAPI()
     xarm(api)
     assert api.calls == [("motion_enable", True), ("set_mode", 0), ("set_state", 0)]
+
+
+def test_controller_settings_at_start_before_motion():
+    api = FakeAPI()
+    xarm(
+        api,
+        tcp_offset=[0, 0, 172, 0, 0, 0],
+        tcp_load={"weight_kg": 0.82, "center_mm": [0, 0, 60]},
+        collision_sensitivity=3,
+        walls_mm={"x": [100, 700], "y": [-450, 450], "z": [-20, 750]},
+    )
+    assert api.calls == [
+        ("set_tcp_offset", [0, 0, 172, 0, 0, 0]),
+        ("set_tcp_load", 0.82, [0, 0, 60]),
+        ("set_collision_sensitivity", 3),
+        ("set_reduced_tcp_boundary", [700, 100, 450, -450, 750, -20]),  # max, min по кожній осі
+        ("set_fence_mode", True),
+        ("motion_enable", True),
+        ("set_mode", 0),
+        ("set_state", 0),
+    ]
+
+
+def test_failed_controller_setting_is_error():
+    with pytest.raises(ArmError, match="set_fence_mode failed"):
+        xarm(FakeAPI(fail={"set_fence_mode"}), walls_mm={"x": [0, 1], "y": [0, 1], "z": [0, 1]})
 
 
 def test_controller_error_at_start():
@@ -162,6 +208,46 @@ def test_created_from_config(monkeypatch, no_real_arm):
     arm = create_arm(cfg)
     assert isinstance(arm, XArm) and arm.speed_deg_s == cfg["robot"]["joint_speed_deg_s"]
     assert arm.home_joints == START
+
+
+def test_controller_settings_from_config(monkeypatch, no_real_arm):
+    api = FakeAPI()
+    monkeypatch.setattr(no_real_arm, "XArmAPI", lambda ip, is_radian: api)
+    cfg = load_config()
+    r = cfg["robot"]
+    r.update(mock=False, ip="192.168.1.201", tcp_offset=None, tcp_load=None)
+    r.update(collision_sensitivity=4, virtual_walls=True)
+    create_arm(cfg)
+    walls = r["workspace_mm"]
+    assert ("set_collision_sensitivity", 4) in api.calls
+    assert (
+        "set_reduced_tcp_boundary",
+        [walls["x"][1], walls["x"][0]]
+        + [walls["y"][1], walls["y"][0], walls["z"][1], walls["z"][0]],
+    ) in api.calls
+    assert not any(c[0] in ("set_tcp_offset", "set_tcp_load") for c in api.calls)
+
+
+def test_without_virtual_walls_boundary_is_left_alone(monkeypatch, no_real_arm):
+    api = FakeAPI()
+    monkeypatch.setattr(no_real_arm, "XArmAPI", lambda ip, is_radian: api)
+    cfg = load_config()
+    cfg["robot"].update(mock=False, ip="192.168.1.201", virtual_walls=False)
+    create_arm(cfg)
+    assert not any(c[0] in ("set_reduced_tcp_boundary", "set_fence_mode") for c in api.calls)
+
+
+@pytest.mark.parametrize(
+    "setting", [{"tcp_offset": [0, 0, 172]}, {"collision_sensitivity": 6}], ids=["offset", "sens"]
+)
+def test_bad_controller_setting_is_fatal_and_disconnects(monkeypatch, no_real_arm, setting):
+    api = FakeAPI()
+    monkeypatch.setattr(no_real_arm, "XArmAPI", lambda ip, is_radian: api)
+    cfg = load_config()
+    cfg["robot"].update(mock=False, ip="192.168.1.201", **setting)
+    with pytest.raises(FatalError, match=f"robot.{next(iter(setting))}"):
+        create_arm(cfg)
+    assert api.disconnected
 
 
 def test_not_connected_is_temporary(monkeypatch, no_real_arm):

@@ -27,10 +27,12 @@ import yaml
 from rootbot.config import ROOT, load_config
 from rootbot.game.board import create_board
 from rootbot.robot.arm import ArmError, XArm, create_arm
-from rootbot.robot.scan_poses import candidate_poses, in_workspace, joint_step, select_poses
+from rootbot.robot.scan_poses import joint_step
 from rootbot.vision.board_detector import create_board_detector
 from rootbot.vision.board_mask import BoardMask
 from rootbot.vision.camera import create_camera
+
+Pose = list[float]  # x, y, z (мм), roll, pitch, yaw (градуси) у системі основи робота
 
 
 def main() -> None:
@@ -145,6 +147,64 @@ def main() -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(yaml.safe_dump(data, sort_keys=False))
     print(f"saved: {path}\nframes: {out}")
+
+
+def candidate_poses(
+    start: Pose, *, shift_mm: float, lift_mm: float, tilt_deg: float
+) -> list[tuple[str, Pose]]:
+    """Початкова поза, її зсуви на ±shift по x і y, підйом на lift, нахили на ±tilt.
+
+    Нижче початкової пози кандидати не опускаються: ближче до столу — ризик зачепити фігурки.
+    """
+    x, y, z, roll, pitch, yaw = start
+    poses = [("start", list(start))]
+    for dx in (-shift_mm, 0.0, shift_mm):
+        for dy in (-shift_mm, 0.0, shift_mm):
+            if dx or dy:
+                poses.append(
+                    (f"shift_x{dx:+.0f}_y{dy:+.0f}", [x + dx, y + dy, z, roll, pitch, yaw])
+                )
+    poses.append((f"lift_z{lift_mm:+.0f}", [x, y, z + lift_mm, roll, pitch, yaw]))
+    for name, d_roll, d_pitch in (
+        ("roll", tilt_deg, 0.0),
+        ("roll", -tilt_deg, 0.0),
+        ("pitch", 0.0, tilt_deg),
+        ("pitch", 0.0, -tilt_deg),
+    ):
+        delta = d_roll or d_pitch
+        poses.append((f"tilt_{name}{delta:+.0f}", [x, y, z, roll + d_roll, pitch + d_pitch, yaw]))
+    return poses
+
+
+def in_workspace(pose: Pose, workspace: dict[str, list[float]]) -> bool:
+    """Чи кінець руки в межах robot.workspace_mm (x, y, z, система основи)."""
+    return all(
+        lo <= v <= hi for v, (lo, hi) in zip(pose[:3], [workspace[k] for k in "xyz"], strict=True)
+    )
+
+
+def select_poses(
+    masks: dict[str, BoardMask], clearings: dict[str, list[int]], keep: int, first: str
+) -> list[str]:
+    """Не більше keep поз: спершу `first`, далі жадібно ті, що додають найбільше видимої дошки.
+
+    Коли нова площа вже не додається, решта місць — позам, що бачать цілком найбільше галявин:
+    інший кут на ті самі галявини (для переглядів «disagree» / «low confidence»).
+    """
+    chosen = [first]
+    covered = masks[first]
+    rest = [name for name in masks if name != first]
+    while rest and len(chosen) < keep:
+        gain = {name: (masks[name] - covered).area() for name in rest}
+        best = max(rest, key=lambda n: (gain[n], len(clearings[n])))
+        if gain[best] == 0:
+            best = max(rest, key=lambda n: len(clearings[n]))
+            if not clearings[best]:
+                break
+        chosen.append(best)
+        covered = covered | masks[best]
+        rest.remove(best)
+    return chosen
 
 
 def fmt(values: list[float]) -> str:

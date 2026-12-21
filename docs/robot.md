@@ -13,8 +13,9 @@
 | Підключення | Ethernet до контролера (control box), статичний IP |
 | SDK | [`xarm-python-sdk`](https://github.com/xArm-Developer/xArm-Python-SDK), Python 3.10+ |
 
-Перед першим запуском перевірити в xArm Studio: версію прошивки, налаштовані TCP-офсет і вагу захвату,
-безпечні межі (safety boundary).
+Перед першим запуском перевірити в xArm Studio версію прошивки. TCP-офсет і вагу захвату
+(`robot.tcp_offset`, `robot.tcp_load` у `config/local.yaml`), collision sensitivity і віртуальні стіни
+(`robot.workspace_mm`) `XArm` задає контролеру сам при кожному старті, у пам'ять контролера не зберігає.
 
 ## Що робот має вміти
 

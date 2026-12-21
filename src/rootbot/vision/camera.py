@@ -9,10 +9,12 @@ RealSense береться через PipeWire (Linux, GStreamer `pipewiresrc`):
 """
 
 import json
+import logging
 import shutil
 import subprocess
 import tempfile
 import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -21,6 +23,8 @@ import numpy.typing as npt
 
 from rootbot.common.errors import FatalError, TemporaryError
 from rootbot.config import ROOT
+
+log = logging.getLogger(__name__)
 
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png"}
 
@@ -63,41 +67,34 @@ class PipeWireCamera:
     Окремий потік безперервно читає кадри й тримає останній, тож черга не накопичується.
     Після старту чекає warmup_frames кадрів, поки автоекспозиція підлаштовується.
     capture() чекає новий кадр, прочитаний уже після виклику (рука стоїть ще з camera.settle_s).
+    Якщо gst завершився чи замовк, capture() раз перезапускає його: make_command() щоразу будує
+    команду заново, тож вузол PipeWire шукається знову (після перепідключення камери він інший).
     """
 
     def __init__(
         self,
-        command: list[str],
+        make_command: Callable[[], list[str]],
         *,
         resolution: tuple[int, int],
         warmup_frames: int = 0,
         timeout_ms: int = 5000,
     ) -> None:
-        self.command = command
+        self.make_command = make_command
         self.width, self.height = resolution
+        self.warmup_frames = warmup_frames
         self.timeout_ms = timeout_ms
-        self._frame: Frame | None = None
-        self._count = 0  # скільки кадрів прочитано
-        self._error: str | None = None
         self._new_frame = threading.Condition()
-        self._stderr = tempfile.TemporaryFile()
-        try:
-            self.process = subprocess.Popen(
-                command, stdout=subprocess.PIPE, stderr=self._stderr, stdin=subprocess.DEVNULL
-            )
-        except OSError as e:
-            raise FatalError(f"PipeWire: cannot run {command[0]} ({e})") from e
-        self._reader = threading.Thread(target=self._read, daemon=True)
-        self._reader.start()
-        try:
-            self._wait(warmup_frames + 1)  # хоч один кадр: камера справді працює
-        except TemporaryError:
-            self.close()
-            raise
+        self._start()
 
     def capture(self) -> Frame:
-        """Свіжий кадр, прочитаний після виклику."""
-        self._wait(1)
+        """Свіжий кадр, прочитаний після виклику; камера, що впала, перезапускається раз."""
+        try:
+            self._wait(1)
+        except TemporaryError as e:
+            log.warning(f"{e}: restarting the camera")
+            self.close()
+            self._start()
+            self._wait(1)
         with self._new_frame:
             assert self._frame is not None
             return self._frame.copy()  # copy: буфер з pipe лише для читання
@@ -113,15 +110,40 @@ class PipeWireCamera:
         self._reader.join(timeout=2)
         self._stderr.close()
 
-    def _read(self) -> None:
+    def _start(self) -> None:
+        """Запустити gst і дочекатися warmup_frames + 1 кадрів (хоч один: камера справді працює)."""
+        self.command = self.make_command()
+        with self._new_frame:
+            self._frame: Frame | None = None
+            self._count = 0  # скільки кадрів прочитано
+            self._error: str | None = None
+        self._stderr = tempfile.TemporaryFile()
+        try:
+            self.process = subprocess.Popen(
+                self.command, stdout=subprocess.PIPE, stderr=self._stderr, stdin=subprocess.DEVNULL
+            )
+        except OSError as e:
+            self._stderr.close()
+            raise FatalError(f"PipeWire: cannot run {self.command[0]} ({e})") from e
+        self._reader = threading.Thread(target=self._read, args=(self.process,), daemon=True)
+        self._reader.start()
+        try:
+            self._wait(self.warmup_frames + 1)
+        except TemporaryError:
+            self.close()
+            raise
+
+    def _read(self, process: subprocess.Popen) -> None:
         """Потік-читач: кадр за кадром зі stdout, поки процес не завершиться."""
         size = self.width * self.height * 3
-        assert self.process.stdout is not None
+        assert process.stdout is not None
         while True:
-            data = self.process.stdout.read(size)
+            data = process.stdout.read(size)
             # причину — до lock: _exit_reason чекає процес до 2 с, capture() стільки чекав би lock
-            error = self._exit_reason() if len(data) < size else None
+            error = self._exit_reason(process) if len(data) < size else None
             with self._new_frame:
+                if process is not self.process:  # уже перезапущено: це старий процес
+                    return
                 if error is not None:
                     self._error = error
                 else:
@@ -129,8 +151,8 @@ class PipeWireCamera:
                     self._frame = np.frombuffer(data, dtype=np.uint8).reshape(shape)
                     self._count += 1
                 self._new_frame.notify_all()
-            if self._error is not None:
-                return
+                if self._error is not None:
+                    return
 
     def _wait(self, frames: int) -> None:
         """Дочекатися ще `frames` кадрів; timeout_ms — на кожен кадр окремо."""
@@ -142,9 +164,9 @@ class PipeWireCamera:
                 if not self._new_frame.wait(self.timeout_ms / 1000):
                     raise TemporaryError(f"PipeWire: no frame in {self.timeout_ms} ms")
 
-    def _exit_reason(self) -> str:
+    def _exit_reason(self, process: subprocess.Popen) -> str:
         try:
-            code = self.process.wait(timeout=2)
+            code = process.wait(timeout=2)
         except subprocess.TimeoutExpired:
             return "stdout closed"
         self._stderr.seek(0)
@@ -196,24 +218,33 @@ def create_pipewire_camera(cfg: dict) -> PipeWireCamera:
     p = c["pipewire"]
     if shutil.which("gst-launch-1.0") is None:
         raise FatalError("gst-launch-1.0 not found: install GStreamer with the PipeWire plugin")
-    node = p.get("node")
-    if not node:
-        if shutil.which("pw-dump") is None:
-            raise FatalError("pw-dump not found: is PipeWire installed?")
-        result = subprocess.run(["pw-dump"], capture_output=True, text=True, timeout=10)
-        node = find_pipewire_node(json.loads(result.stdout or "[]"), p["match"], p["format"])
-        if node is None:
-            raise TemporaryError(
-                f"PipeWire: no video source {p['match']!r} with {p['format']}; "
-                "is the camera connected? (wpctl status)"
-            )
+    if not p.get("node") and shutil.which("pw-dump") is None:
+        raise FatalError("pw-dump not found: is PipeWire installed?")
     width, height = c["resolution"]
+
+    def make_command() -> list[str]:
+        return pipewire_command(pipewire_node(p), (width, height), c["fps"])
+
     return PipeWireCamera(
-        pipewire_command(node, (width, height), c["fps"]),
+        make_command,
         resolution=(width, height),
         warmup_frames=c["warmup_frames"],
         timeout_ms=c["timeout_ms"],
     )
+
+
+def pipewire_node(p: dict) -> str:
+    """Вузол з camera.pipewire.node або знайдений через pw-dump (TemporaryError, якщо немає)."""
+    if p.get("node"):
+        return p["node"]
+    result = subprocess.run(["pw-dump"], capture_output=True, text=True, timeout=10)
+    node = find_pipewire_node(json.loads(result.stdout or "[]"), p["match"], p["format"])
+    if node is None:
+        raise TemporaryError(
+            f"PipeWire: no video source {p['match']!r} with {p['format']}; "
+            "is the camera connected? (wpctl status)"
+        )
+    return node
 
 
 def create_camera(cfg: dict) -> Camera:

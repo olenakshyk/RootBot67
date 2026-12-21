@@ -6,6 +6,8 @@
 robot:
   ip: "192.168.1.xxx"        # xArm controller IP (sticker on the control box or xArm Studio)
   # mock: true               # no arm: motions are only logged
+  # tcp_offset: [0, 0, 0, 0, 0, 0]               # gripper tool point from the flange (mm, deg)
+  # tcp_load: {weight_kg: 0.0, center_mm: [0, 0, 0]}  # gripper + camera weight and center of mass
 
 camera:
   # source: folder           # no camera: frames from camera.folder

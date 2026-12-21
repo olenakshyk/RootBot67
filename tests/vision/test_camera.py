@@ -32,7 +32,7 @@ def frames_command(n, *, delay=0.0, fail=None):
 
 
 def test_pipewire_warmup_and_fresh_frame():
-    cam = PipeWireCamera(frames_command(20, delay=0.02), resolution=(W, H), warmup_frames=3)
+    cam = PipeWireCamera(lambda: frames_command(20, delay=0.02), resolution=(W, H), warmup_frames=3)
     try:
         frame = cam.capture()
         assert frame.shape == (H, W, 3) and frame.dtype == np.uint8
@@ -45,14 +45,28 @@ def test_pipewire_warmup_and_fresh_frame():
 
 def test_pipewire_process_exit_is_temporary():
     with pytest.raises(TemporaryError, match="target not found"):
-        PipeWireCamera(frames_command(0, fail="ERROR: target not found"), resolution=(W, H))
+        PipeWireCamera(lambda: frames_command(0, fail="ERROR: target not found"), resolution=(W, H))
 
 
 def test_pipewire_no_frame_is_temporary():
-    cam = PipeWireCamera(frames_command(1), resolution=(W, H), timeout_ms=200)
+    cam = PipeWireCamera(lambda: frames_command(1), resolution=(W, H), timeout_ms=200)
     try:
         with pytest.raises(TemporaryError, match="no frame"):
-            cam.capture()
+            cam.capture()  # і після перезапуску лише один кадр
+    finally:
+        cam.close()
+
+
+def test_pipewire_restarts_with_a_new_command_after_gst_died():
+    dying = frames_command(1, delay=0.3, fail="ERROR: device gone")
+    working = frames_command(20, delay=0.02)
+    commands = iter([dying, working])  # друга команда: як після нового пошуку вузла
+    cam = PipeWireCamera(lambda: next(commands), resolution=(W, H))
+    try:
+        cam.process.wait(timeout=5)  # перший gst завершився
+        frame = cam.capture()
+        assert frame.shape == (H, W, 3)
+        assert cam.command == working and cam.process.poll() is None
     finally:
         cam.close()
 
