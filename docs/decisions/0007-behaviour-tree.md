@@ -40,22 +40,22 @@ flowchart TD
     turn["<b>?</b><br/><small>turn</small>"]:::control
     steps["▸ Хід бота<br/><small>steps</small>"]:::subtree
     abort["AbortTurn"]:::action
-    cardGiven["<b>→</b><br/><small>card given</small>"]:::control
-    pending(["CardGivenPending?"]):::condition
-    score["ScoreCardGiven"]:::action
+    bonusScore["<b>→</b><br/><small>bonus score</small>"]:::control
+    pending(["ScorePending?"]):::condition
+    score["ScoreBetweenTurns"]:::action
     idle["Idle"]:::action
 
     root --- signals
     root --- whatNow
     whatNow --- botTurn
-    whatNow --- cardGiven
+    whatNow --- bonusScore
     whatNow --- idle
     botTurn --- turnRequested
     botTurn --- turn
     turn --- steps
     turn --- abort
-    cardGiven --- pending
-    cardGiven --- score
+    bonusScore --- pending
+    bonusScore --- score
 
     classDef control fill:#e8e8e8,stroke:#444,stroke-width:2px,color:#000
     classDef decorator fill:#efe3f7,stroke:#7a4a99,color:#000
@@ -65,7 +65,7 @@ flowchart TD
 ```
 
 
-- `what now`: хід бота, якщо його попросили → «Карту дано», якщо є → інакше `Idle` (чекати «Хід бота»).
+- `what now`: хід бота, якщо його попросили → ПО між ходами («Карту дано», Brutal Tactics, Stand and Deliver!), якщо є → інакше `Idle` (чекати «Хід бота»).
 - `turn`: якщо хід дав `FAILURE` (хтось набрав 30 ПО), `AbortTurn` відправляє руку в home і завершує хід.
 
 ### 2. Хід бота

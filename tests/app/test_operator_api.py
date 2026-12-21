@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 from rootbot.app.operator_api import create_app, start_operator_api
 from rootbot.app.operator_ui import (
     BattleInfo,
+    BrutalTactics,
     CardGiven,
     DiceRolled,
     EndGame,
@@ -15,6 +16,7 @@ from rootbot.app.operator_ui import (
     Notice,
     OperatorServer,
     OrderCardRevealed,
+    StandAndDeliver,
     YourTurn,
 )
 from rootbot.common.errors import TemporaryError
@@ -39,9 +41,24 @@ def signals(server):
 
 
 def test_simple_signals_in_order(client, server):
-    for path in ("your-turn", "card-given", "end-game", "new-game"):
+    paths = (
+        "your-turn",
+        "card-given",
+        "brutal-tactics",
+        "stand-and-deliver",
+        "end-game",
+        "new-game",
+    )
+    for path in paths:
         assert client.post(f"/signals/{path}").status_code == 202
-    assert signals(server) == [YourTurn(), CardGiven(), EndGame(), NewGame()]
+    assert signals(server) == [
+        YourTurn(),
+        CardGiven(),
+        BrutalTactics(),
+        StandAndDeliver(),
+        EndGame(),
+        NewGame(),
+    ]
 
 
 def test_order_card(client, server):
@@ -82,6 +99,12 @@ def test_dice(client, server):
     assert signals(server) == [DiceRolled((3, 0)), DiceRolled((1, 2), 2)]
 
 
+def test_dice_with_defender_cards(client, server):
+    r = client.post("/signals/dice", json={"rolls": [3, 1], "armorers": True, "sappers": True})
+    assert r.status_code == 202
+    assert signals(server) == [DiceRolled((3, 1), None, armorers=True, sappers=True)]
+
+
 @pytest.mark.parametrize(
     "body",
     [
@@ -90,6 +113,8 @@ def test_dice(client, server):
         {"rolls": [1]},
         {"rolls": [1, 2, 3]},
         {"rolls": [1, 2], "vagabond_swords": -1},
+        {"rolls": [1, 2], "armorers": 1},
+        {"rolls": [1, 2], "sappers": "yes"},
     ],
 )
 def test_bad_dice(client, server, body):
