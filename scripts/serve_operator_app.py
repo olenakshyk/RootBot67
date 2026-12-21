@@ -26,7 +26,6 @@ from rootbot.app.operator_ui import (
     CardGiven,
     DiceRolled,
     EndGame,
-    KeepRemoved,
     NewGame,
     Notice,
     OperatorServer,
@@ -121,8 +120,6 @@ def main() -> None:
             elif isinstance(signal, (CardGiven, BrutalTactics, StandAndDeliver)):
                 scores[Faction.MARQUISE_BOT] += 1
                 status()
-            elif isinstance(signal, KeepRemoved):
-                status(keep_destroyed=True)
             elif isinstance(signal, YourTurn) and now.error and now.step.startswith("needs help"):
                 status(waiting_for=None, error=None)  # людина допомогла: той самий крок далі
                 recruit_then_next()

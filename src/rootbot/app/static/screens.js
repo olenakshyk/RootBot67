@@ -206,12 +206,7 @@ const SCORING_SIGNALS = [
   },
 ];
 
-// keepGone: Keep уже знищено, а відбудувати його не можна, тож кнопки «Keep destroyed» немає
-export function OtherSignals({ sender, onEndGame, onKeepDestroyed, keepGone, disabled }) {
-  const keepDestroyed = async () => {
-    if (disabled) return;
-    if (await sender.send("keep-removed", null, "Keep destroyed: the bot forgets it.")) onKeepDestroyed();
-  };
+export function OtherSignals({ sender, onEndGame, disabled }) {
   return html`
     <section class="others" aria-labelledby="others-title">
       <h2 id="others-title">Other signals</h2>
@@ -220,17 +215,13 @@ export function OtherSignals({ sender, onEndGame, onKeepDestroyed, keepGone, dis
           (s, i) => html`<button
             key=${s.name}
             type="button"
-            class=${keepGone && i === 0 ? "slab quiet torn wide" : "slab quiet torn"}
+            class=${i === 0 ? "slab quiet torn wide" : "slab quiet torn"}
             aria-disabled=${String(disabled)}
             onClick=${() => !disabled && sender.send(s.name, null, s.note)}
           >
             ${s.label}
           </button>`,
         )}
-        ${!keepGone &&
-        html`<button type="button" class="slab quiet torn" aria-disabled=${String(disabled)} onClick=${keepDestroyed}>
-          Keep destroyed
-        </button>`}
         <button
           type="button"
           class="slab quiet danger torn"
