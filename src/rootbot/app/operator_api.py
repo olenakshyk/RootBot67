@@ -63,7 +63,6 @@ class StateOut(BaseModel):
     message: str
     error: str | None
     battle: BattleOut | None  # бій, для якого чекаємо кубики
-    keep_destroyed: bool  # Keep знищено (його не відбудовують)
     winner: str | None  # Faction.value того, хто набрав win_points
     notice: NoticeOut | None  # повідомлення бота людям
     cards_left: int | None  # карт Розкладу ще не відкрито (поки чекаємо карту наказу)
@@ -95,10 +94,6 @@ def create_app(server: OperatorServer, cors_origins: list[str] | None = None) ->
     def card_given() -> None:
         server.card_given()
 
-    @app.post("/signals/keep-removed", status_code=accepted)
-    def keep_removed() -> None:
-        server.keep_removed()
-
     @app.post("/signals/order-card", status_code=accepted)
     def order_card(card: OrderCardIn) -> None:
         try:
@@ -127,7 +122,6 @@ def create_app(server: OperatorServer, cors_origins: list[str] | None = None) ->
             battle=BattleOut(clearing=now.battle.clearing, defender=now.battle.defender.value)
             if now.battle
             else None,
-            keep_destroyed=now.keep_destroyed,
             winner=now.winner.value if now.winner else None,
             notice=NoticeOut(
                 kind=now.notice.kind,

@@ -195,28 +195,19 @@ export function GameOver({ state, sender }) {
 
 // --- інші сигнали ---
 
-// keepGone: Keep уже знищено, а відбудувати його не можна, тож кнопки «Keep destroyed» немає
-export function OtherSignals({ sender, onEndGame, onKeepDestroyed, keepGone, disabled }) {
-  const keepDestroyed = async () => {
-    if (disabled) return;
-    if (await sender.send("keep-removed", null, "Keep destroyed: the bot forgets it.")) onKeepDestroyed();
-  };
+export function OtherSignals({ sender, onEndGame, disabled }) {
   return html`
     <section class="others" aria-labelledby="others-title">
       <h2 id="others-title">Other signals</h2>
       <div class="others-row">
         <button
           type="button"
-          class=${keepGone ? "slab quiet torn wide" : "slab quiet torn"}
+          class="slab quiet torn wide"
           aria-disabled=${String(disabled)}
           onClick=${() => !disabled && sender.send("card-given", null, "Card given: the bot scores 1 VP.")}
         >
           Card given to bot
         </button>
-        ${!keepGone &&
-        html`<button type="button" class="slab quiet torn" aria-disabled=${String(disabled)} onClick=${keepDestroyed}>
-          Keep destroyed
-        </button>`}
         <button
           type="button"
           class="slab quiet danger torn"

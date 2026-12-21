@@ -24,7 +24,6 @@ from rootbot.app.operator_ui import (
     CardGiven,
     DiceRolled,
     EndGame,
-    KeepRemoved,
     NewGame,
     Notice,
     OperatorServer,
@@ -296,9 +295,6 @@ class ReadSignals(Step):
                     log.info("new game: ignored, this game is not over")
                 case CardGiven():
                     ctx.cards_given += 1
-                case KeepRemoved():  # тимчасово: AUT-13
-                    ctx.state.keep_clearing = None
-                    self.o.status(keep_destroyed=True)
                 case OrderCardRevealed(card=card):
                     ctx.order_cards.append(card)
                 case DiceRolled():
@@ -439,7 +435,6 @@ class Battles(Step):
             if result.keep_lost:
                 state.keep_clearing = None
                 message += "; remove the Keep"  # тимчасово: AUT-8
-                o.status(keep_destroyed=True)
             o.status(step="daylight: battle", waiting_for=None, message=message, battle=None)
             ctx.tasks += o.planner.remove(battle.clearing, result.bot_warriors_lost)
             ctx.battle_index += 1

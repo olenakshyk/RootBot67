@@ -11,7 +11,6 @@ from rootbot.app.operator_ui import (
     CardGiven,
     DiceRolled,
     EndGame,
-    KeepRemoved,
     NewGame,
     Notice,
     OperatorServer,
@@ -40,9 +39,9 @@ def signals(server):
 
 
 def test_simple_signals_in_order(client, server):
-    for path in ("your-turn", "card-given", "keep-removed", "end-game", "new-game"):
+    for path in ("your-turn", "card-given", "end-game", "new-game"):
         assert client.post(f"/signals/{path}").status_code == 202
-    assert signals(server) == [YourTurn(), CardGiven(), KeepRemoved(), EndGame(), NewGame()]
+    assert signals(server) == [YourTurn(), CardGiven(), EndGame(), NewGame()]
 
 
 def test_order_card(client, server):
@@ -106,7 +105,6 @@ def test_state(client, server):
         "message": "",
         "error": None,
         "battle": None,
-        "keep_destroyed": False,
         "winner": None,
         "notice": None,
         "cards_left": None,
@@ -124,7 +122,6 @@ def test_state(client, server):
         "message": "remove 2 warriors",
         "error": None,
         "battle": None,
-        "keep_destroyed": False,
         "winner": None,
         "notice": None,
         "cards_left": None,
