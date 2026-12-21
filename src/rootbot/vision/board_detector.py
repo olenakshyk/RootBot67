@@ -12,7 +12,12 @@
    неоднозначні пари;
 3. RANSAC-гомографія кадр -> мм дошки; пар, що з нею узгоджуються (inliers), має бути не менше
    min_inliers, і гомографія не вироджена — інакше «дошку не знайдено» (None).
-   Ці пари теж повертаються (для пози дошки через solvePnP).
+   Ці пари теж повертаються (для пози дошки через solvePnP);
+4. перевірка малюнком (edge_ncc): кадр, перенесений гомографією на еталон, має збігатися з еталоном
+   за контурами — кореляція (NCC) карт контурів у видимій частині дошки не нижча за min_ncc.
+   Фігурки на кадрі відрізняються від порожнього еталона, але друкований малюнок дошки переважає,
+   тож правильна гомографія дає помітно додатну кореляцію, а хибна (дошка поза кадром, збіги
+   на чомусь іншому) — близько нуля.
 """
 
 from __future__ import annotations
@@ -33,6 +38,11 @@ from rootbot.config import ROOT
 from rootbot.vision.camera import Frame
 
 Matrix = npt.NDArray[np.float64]
+
+# edge_ncc, мм дошки: розмиття карти контурів (Гаус, сигма) і відступ від краю видимої частини
+_EDGE_BLUR_MM = 1.5
+_SEEN_MARGIN_MM = 7.5
+_MIN_SEEN_SHARE = 0.02  # видно менше цієї частки еталона -> NCC = 0
 
 
 @dataclass(frozen=True)
@@ -94,6 +104,7 @@ class BoardDetector:
         ransac_reproj_px: float,
         min_inliers: int,
         min_homography_det: float,
+        min_ncc: float,
     ) -> None:
         self.px_per_mm = px_per_mm
         h, w = reference.shape[:2]
@@ -102,6 +113,9 @@ class BoardDetector:
         self.ransac_reproj_px = ransac_reproj_px
         self.min_inliers = min_inliers
         self.min_homography_det = min_homography_det
+        self.min_ncc = min_ncc
+        self._ref_size = (w, h)
+        self._ref_edges = self._edges(reference)
 
         # ? the main algorithm to find and encode visual features
         # ? (Scale-Invariant Feature Transform)
@@ -140,6 +154,8 @@ class BoardDetector:
             or abs(np.linalg.det(to_ref)) < self.min_homography_det
         ):
             return None
+        if self.edge_ncc(frame, to_ref) < self.min_ncc:
+            return None
         to_board = np.diag([1 / self.px_per_mm, 1 / self.px_per_mm, 1.0]) @ to_ref
         h, w = frame.shape[:2]
         inliers = mask.ravel() == 1
@@ -151,6 +167,30 @@ class BoardDetector:
             dst_points[inliers],
             self.px_per_mm,
         )
+
+    def edge_ncc(self, frame: Frame, to_ref: Matrix) -> float:
+        """Кореляція (NCC, -1..1) карт контурів кадру, перенесеного to_ref на еталон, і еталона.
+
+        Рахується лише у видимій частині дошки з відступом _SEEN_MARGIN_MM від краю кадру
+        (на краю перенесення змазане); якщо видно менше _MIN_SEEN_SHARE еталона — 0.
+        """
+        h, w = frame.shape[:2]
+        warped = cv2.warpPerspective(frame, to_ref, self._ref_size, flags=cv2.INTER_AREA)
+        seen = cv2.warpPerspective(np.full((h, w), 255, np.uint8), to_ref, self._ref_size)
+        margin = max(1, int(round(_SEEN_MARGIN_MM * self.px_per_mm)))
+        seen = cv2.erode((seen > 0).astype(np.uint8), np.ones((margin, margin), np.uint8)) > 0
+        if seen.sum() < _MIN_SEEN_SHARE * seen.size:
+            return 0.0
+        a = self._edges(warped)[seen]
+        b = self._ref_edges[seen]
+        a, b = a - a.mean(), b - b.mean()
+        return float((a * b).sum() / (np.sqrt((a**2).sum() * (b**2).sum()) + 1e-9))
+
+    def _edges(self, image: npt.NDArray[np.uint8]) -> npt.NDArray[np.float32]:
+        """Карта контурів: лапласіан яскравості, розмитий на _EDGE_BLUR_MM."""
+        gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if image.ndim == 3 else image
+        sigma = _EDGE_BLUR_MM * self.px_per_mm
+        return cv2.GaussianBlur(cv2.Laplacian(gray, cv2.CV_32F, ksize=3), (0, 0), sigma)
 
     def _features(self, image: npt.NDArray[np.uint8]) -> tuple[list[tuple[float, float]], Any]:
         gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if image.ndim == 3 else image
@@ -177,4 +217,5 @@ def create_board_detector(cfg: dict) -> BoardDetector:
         ransac_reproj_px=params["ransac_reproj_px"],
         min_inliers=params["min_inliers"],
         min_homography_det=params["min_homography_det"],
+        min_ncc=params["min_ncc"],
     )

@@ -48,6 +48,7 @@ board:
     ransac_reproj_px: 3.0    # RANSAC inlier threshold, reference image px
     min_inliers: 40          # fewer -> board not found, fall back to the last good homography
     min_homography_det: 1.0e-9  # |det| below -> degenerate homography (board squashed to a line), not found
+    min_ncc: 0.1             # frame warped onto the reference must correlate with it (edge maps, NCC) at least this much
   # Score track cells 0..game.win_points [x, y] in board mm, for the bot's score token - TBD.
   # Empty: the score token is not moved; otherwise exactly game.win_points + 1 points
   score_track_mm: []
@@ -60,6 +61,7 @@ vision:
     type: stub               # stub | yolo
     weights: null            # trained weights (.pt) for type yolo; none yet — the model is in development
     device: cuda             # cuda | cpu (falls back to cpu if there is no GPU)
+    imgsz: 1280              # frame long side fed to the model, px; match the training size (1024-1280)
     classes:                 # model class NAME -> [faction or null, kind]; every model class must be listed
       marquise_warrior: [marquise_bot, warrior]
       eyrie_warrior: [eyrie, warrior]
@@ -74,6 +76,16 @@ vision:
       alliance_score: [alliance, score]
       vagabond_score: [vagabond, score]
       die: [null, die]
+  # Centre height of each piece kind above the board, mm (vision/geometry.py: base point of a piece
+  # from the ray through its box centre). Footprint diameter / full height in comments, mm.
+  piece_heights_mm:
+    warrior: 11              # Ø15, 22 high
+    pawn: 12                 # Ø16, 24 high (Vagabond)
+    building: 2              # 21 wide, 4 high
+    token: 2                 # Ø20-21, 4 high
+    keep: 2                  # Ø21, 4 high
+    score: 2                 # Ø21, 4 high
+    die: 8                   # 17 wide, 16 high
   min_confidence: 0.4        # boxes below are dropped
   sure_confidence: 0.7       # between min and sure -> "low confidence" -> recheck
   min_coverage: 0.97         # a scan is complete when frames cover this share of the target (board / clearings)
