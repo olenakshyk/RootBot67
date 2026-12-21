@@ -3,7 +3,7 @@
 Пози — з бібліотеки camera.scan_poses_file (scripts/explore_scan_poses.py). Розстав фігурки й
 запусти; після кожного кола скрипт чекає Enter (переставити фігурки й зняти ще коло) або q.
 Кадри й опис — у data/raw/<час>/: r<коло>_<поза>.jpg і r<коло>_<поза>.yaml (поза, кути суглобів,
-причина, чи знайдено дошку, inliers, видимі галявини, час). Після q рука повертається в
+чи знайдено дошку, inliers, видимі галявини, час). Після q рука повертається в
 початкову позу; після помилки руки чи Ctrl+C лишається, де стала (#81).
 
     python scripts/capture_dataset.py                          # усі пози, коло за колом
@@ -16,6 +16,7 @@
 import argparse
 import itertools
 import logging
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
@@ -26,6 +27,7 @@ from rootbot.config import ROOT, load_config
 from rootbot.game.board import create_board
 from rootbot.robot.arm import create_arm
 from rootbot.robot.scan import create_scanner
+from rootbot.robot.scan_poses import load_scan_poses
 from rootbot.vision.board_detector import create_board_detector
 from rootbot.vision.camera import create_camera
 
@@ -46,59 +48,56 @@ def main() -> None:
     board = create_board(cfg)
     detector = create_board_detector(cfg)
 
-    arm = create_arm(cfg)
-    camera = create_camera(cfg)
-    scanner = create_scanner(cfg, arm, camera)
-    if not scanner.poses:
+    # перевірки до створення руки й камери: інакше SystemExit лишив би їх відкритими
+    path = ROOT / cfg["camera"]["scan_poses_file"]
+    library = load_scan_poses(path) if path.exists() else []
+    if not library:
         raise SystemExit("no scan pose library: run scripts/explore_scan_poses.py first")
-    unknown = set(a.poses or []) - {p.name for p in scanner.poses}
+    unknown = set(a.poses or []) - {p.name for p in library}
     if unknown:
         raise SystemExit(f"no such poses in the library: {sorted(unknown)}")
-    poses = [p for p in scanner.poses if a.poses is None or p.name in a.poses]
+    poses = [p for p in library if a.poses is None or p.name in a.poses]
     print(f"poses: {[p.name for p in poses]}\nframes: {out}")
-    if not a.yes and input("Enter = start moving, q = quit: ") == "q":
-        return
 
-    out.mkdir(parents=True, exist_ok=True)
-    try:
-        for n in itertools.count(1):
-            for pose in poses:
-                frame = scanner.shoot(pose, speed)
-                found = detector.find(frame)
-                seen = [
-                    int(c.id)
-                    for c in board.clearings.values()
-                    if found is not None and found.sees(c.center, c.radius_mm)
-                ]
-                name = f"r{n:03d}_{pose.name}"
-                cv2.imwrite(str(out / f"{name}.jpg"), frame, [cv2.IMWRITE_JPEG_QUALITY, 95])
-                meta = {
-                    "pose": pose.name,
-                    "joints": [round(j, 2) for j in arm.joints()],
-                    "reason": "dataset",
-                    "board_found": found is not None,
-                    "inliers": found.inliers if found is not None else 0,
-                    "clearings": sorted(seen),
-                    "time": f"{datetime.now():%Y-%m-%d %H:%M:%S}",
-                }
-                (out / f"{name}.yaml").write_text(yaml.safe_dump(meta, sort_keys=False))
-                status = f"inliers {meta['inliers']}" if found is not None else "board NOT found"
-                print(f"  {name}: {status}, clearings {meta['clearings']}")
-            if input(f"round {n} done; rearrange pieces, Enter = next round, q = quit: ") == "q":
-                break
-        print("back to start")
-        for joints in scanner.route(scanner.poses[0].joints):
-            arm.move_joints(joints, speed)
-    except BaseException:
-        print("\nstopped: the arm stays where it is (move it by hand or in xArm Studio)")
-        raise
-    finally:
-        camera_close = getattr(camera, "close", None)
-        if camera_close:
-            camera_close()
-        arm_close = getattr(arm, "close", None)
-        if arm_close:
-            arm_close()
+    with closing(create_arm(cfg)) as arm, closing(create_camera(cfg)) as camera:
+        scanner = create_scanner(cfg, arm, camera)
+        if not a.yes and input("Enter = start moving, q = quit: ") == "q":
+            return
+        out.mkdir(parents=True, exist_ok=True)
+        try:
+            for n in itertools.count(1):
+                for pose in poses:
+                    frame = scanner.shoot(pose, speed)
+                    found = detector.find(frame)
+                    seen = [
+                        int(c.id)
+                        for c in board.clearings.values()
+                        if found is not None and found.sees(c.center, c.radius_mm)
+                    ]
+                    name = f"r{n:03d}_{pose.name}"
+                    cv2.imwrite(str(out / f"{name}.jpg"), frame, [cv2.IMWRITE_JPEG_QUALITY, 95])
+                    meta = {
+                        "pose": pose.name,
+                        "joints": [round(j, 2) for j in arm.joints()],
+                        "board_found": found is not None,
+                        "inliers": found.inliers if found is not None else 0,
+                        "clearings": sorted(seen),
+                        "time": f"{datetime.now():%Y-%m-%d %H:%M:%S}",
+                    }
+                    (out / f"{name}.yaml").write_text(yaml.safe_dump(meta, sort_keys=False))
+                    status = (
+                        f"inliers {meta['inliers']}" if found is not None else "board NOT found"
+                    )
+                    print(f"  {name}: {status}, clearings {meta['clearings']}")
+                prompt = f"round {n} done; rearrange pieces, Enter = next round, q = quit: "
+                if input(prompt) == "q":
+                    break
+            print("back to start")
+            for joints in scanner.route(scanner.poses[0].joints):
+                arm.move_joints(joints, speed)
+        except BaseException:
+            print("\nstopped: the arm stays where it is (move it by hand or in xArm Studio)")
+            raise
 
 
 if __name__ == "__main__":

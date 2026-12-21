@@ -38,6 +38,7 @@ tests/robot/test_gripper_somatic.py
 # --- Calibration (specific to each workstation) ---
 config/calibration/*.yaml
 !config/calibration/example.yaml
+!config/calibration/scan_poses.yaml
 
 # --- Data, datasets, models ---
 data/*

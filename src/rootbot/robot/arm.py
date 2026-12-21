@@ -22,6 +22,7 @@ JOINTS = 7  # xArm 7
 MODE_POSITION = 0  # звичайні рухи з коду
 MODE_FREEDRIVE = 2  # рука вільна, її ведуть руками (навчання поз)
 STATE_READY = 0
+CODE_WAIT_TIMEOUT = 100  # APIState.WAIT_FINISH_TIMEOUT: рух не завершився за timeout
 
 
 class ArmError(RuntimeError):
@@ -36,6 +37,8 @@ class Arm(Protocol):
     def joints(self) -> list[float]: ...
 
     def move_joints(self, joints: list[float], speed_deg_s: float | None = None) -> None: ...
+
+    def close(self) -> None: ...
 
 
 class MockArm:
@@ -54,12 +57,16 @@ class MockArm:
         log.info(f"MockArm: move_joints {joints}")
         self._joints = list(joints)
 
+    def close(self) -> None:
+        pass
+
 
 class XArm:
     """Справжня рука через xarm.wrapper.XArmAPI (кути в градусах).
 
     Кожна команда SDK повертає код; ненульовий — ArmError з кодом помилки контролера.
     home_joints None — додому не їздити (поза ще не навчена): краще стояти, ніж їхати навмання.
+    move_timeout_s — скільки чекати кінця руху; довше — ArmError, а не вічне очікування.
     """
 
     def __init__(
@@ -68,11 +75,13 @@ class XArm:
         *,
         speed_deg_s: float,
         acc_deg_s2: float,
+        move_timeout_s: float,
         home_joints: list[float] | None = None,
     ) -> None:
         self.api = api
         self.speed_deg_s = speed_deg_s
         self.acc_deg_s2 = acc_deg_s2
+        self.move_timeout_s = move_timeout_s
         self.home_joints = home_joints
         if api.error_code:
             raise ArmError(
@@ -103,7 +112,7 @@ class XArm:
         return float(self.api.tcp_load[0])
 
     def move_joints(self, joints: list[float], speed_deg_s: float | None = None) -> None:
-        """Рух у кути суглобів (градуси); повертається, коли рука стала."""
+        """Рух у кути суглобів (градуси); повертається, коли рука стала (ArmError за тайм-аутом)."""
         if len(joints) != JOINTS:
             raise ValueError(f"expected {JOINTS} joint angles, got {len(joints)}")
         speed = speed_deg_s or self.speed_deg_s
@@ -114,6 +123,7 @@ class XArm:
             speed=speed,
             mvacc=self.acc_deg_s2,
             wait=True,
+            timeout=self.move_timeout_s,
             is_radian=False,
         )
 
@@ -139,6 +149,8 @@ class XArm:
         """Виклик SDK з перевіркою коду. Повертає дані, якщо SDK віддає (code, data)."""
         result = getattr(self.api, name)(*args, **kwargs)
         code, data = result if isinstance(result, tuple) else (result, None)
+        if code == CODE_WAIT_TIMEOUT:
+            raise ArmError(f"xArm {name}: the motion did not finish in {self.move_timeout_s} s")
         if code != 0:
             raise ArmError(
                 f"xArm {name} failed: code {code}, "
@@ -173,6 +185,7 @@ def create_arm(cfg: dict) -> Arm:
             api,
             speed_deg_s=r["joint_speed_deg_s"],
             acc_deg_s2=r["joint_acc_deg_s2"],
+            move_timeout_s=r["move_timeout_s"],
             home_joints=r.get("home_joints_deg"),
         )
     except ArmError as e:
