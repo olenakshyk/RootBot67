@@ -215,16 +215,6 @@ def test_card_given_scores_when_idle():
     assert o.ctx.state.scores[BOT] == 1
 
 
-def test_keep_removed_by_operator():
-    o, fakes, server = make([BEFORE_BATTLE])
-    o.ctx.state.keep_clearing = C(1)
-    assert not server.current_state().keep_destroyed
-    server.keep_removed()
-    o.tree.tick()
-    assert o.ctx.state.keep_clearing is None
-    assert server.current_state().keep_destroyed  # застосунок ховає кнопку
-
-
 def test_win_points_end_the_game():
     o, fakes, server = make([obs({}, scores={EYRIE: 30})])
     server.your_turn()
@@ -246,12 +236,12 @@ def test_bot_wins_at_once_mid_turn():
 
 def test_end_game_signal_stops_run():
     o, fakes, server = make([BEFORE_BATTLE])
-    server.set_status(keep_destroyed=True)  # з минулої партії
+    server.set_status(message="remove 2 warriors")  # з минулої партії
     server.end_game()
     o.run()
     now = server.current_state()
     assert (now.step, now.waiting_for, now.winner) == ("game over", "new_game", None)
-    assert not now.keep_destroyed  # нова партія почалась із чистого стану
+    assert not now.message  # нова партія почалась із чистого стану
 
 
 def test_wait_for_new_game():

@@ -19,7 +19,6 @@
 | `end_game()` | `EndGame` | кінець партії | [AUT-6](../autonomy.md#aut-6) |
 | `new_game()` | `NewGame` | «Play again» після кінця гри: нова партія без перезапуску програми | — |
 | `card_given()` | `CardGiven` | гравець мав би дати боту карту → бот отримує ПО | [AUT-5](../autonomy.md#aut-5) |
-| `keep_removed()` | `KeepRemoved` | Keep знищено під час ходу людини: бот забуває, де він був | [AUT-13](../autonomy.md#aut-13) |
 | `order_card(card)` | `OrderCardRevealed` | відкрита карта наказу: масть + вартість крафту | [AUT-1](../autonomy.md#aut-1) |
 | `dice_rolled(rolls, vagabond_swords)` | `DiceRolled` | результат кидка кубиків бою | [AUT-2](../autonomy.md#aut-2), [AUT-3](../autonomy.md#aut-3) |
 | `current_state()` | — | поточний стан бота: крок, чого чекає, рахунок, повідомлення людям, помилка | — |
@@ -38,7 +37,6 @@ FastAPI + uvicorn у фоновому потоці програми (`main` за
 | `POST /signals/end-game` | `end_game()` | — | `202` |
 | `POST /signals/new-game` | `new_game()` | — | `202` |
 | `POST /signals/card-given` | `card_given()` | — | `202` |
-| `POST /signals/keep-removed` | `keep_removed()` | — | `202` |
 | `POST /signals/order-card` | `order_card(card)` | `{"suit": "fox", "craft_cost": ["mouse", "any"]}` | `202` |
 | `POST /signals/dice` | `dice_rolled(rolls, vagabond_swords)` | `{"rolls": [3, 0], "vagabond_swords": null}` | `202` |
 | `GET /state` | `current_state()` | — | `200`, стан (нижче) |
@@ -62,7 +60,6 @@ FastAPI + uvicorn у фоновому потоці програми (`main` за
   "message": "",
   "error": null,
   "battle": null,
-  "keep_destroyed": false,
   "winner": null,
   "notice": null,
   "cards_left": null
@@ -72,8 +69,6 @@ FastAPI + uvicorn у фоновому потоці програми (`main` за
 Ключі `scores` — значення `Faction` (`marquise_bot`, `eyrie`, `alliance`, `vagabond`).
 `battle` — бій, для якого бот чекає кубики (`waiting_for: "dice"`), напр. `{"clearing": 3, "defender": "vagabond"}`:
 застосунок показує, з ким бій, і питає мечі Бродяги лише тоді, коли захищається він. Поза боєм `null`.
-`keep_destroyed` — Keep знищено (сигнал `keep-removed` або бій, де бот його втратив). Keep не відбудовують,
-тож застосунок більше не показує кнопку «Keep destroyed».
 `winner` — фракція, що набрала `game.win_points` (бот виграє одразу, щойно набрав; люди — коли бот побачить це
 на початку свого ходу). `null`, поки гра йде або якщо її завершив оператор.
 `notice` — повідомлення бота людям, поки він чекає `seconds` секунд (`orchestrator.notice_s`). Зараз одне:
@@ -96,7 +91,7 @@ FastAPI + uvicorn у фоновому потоці програми (`main` за
 | ID | Вимога |
 | --- | --- |
 | FR-S1 | Приймає сигнали з таблиці вище й передає їх `Orchestrator` у порядку надходження. |
-| FR-S2 | На запит віддає поточний стан (`BotStatus`): `step`, `waiting_for` (`your_turn` / `order_card` / `dice`), `scores`, `message`, `error`, `battle`, `keep_destroyed`, `winner`, `notice`, `cards_left`. |
+| FR-S2 | На запит віддає поточний стан (`BotStatus`): `step`, `waiting_for` (`your_turn` / `order_card` / `dice`), `scores`, `message`, `error`, `battle`, `winner`, `notice`, `cards_left`. |
 | FR-S3 | `waiting_for` підказує застосунку, яку кнопку чи форму показати зараз. |
 | FR-S4 | Можлива фізична червона кнопка (ESP32), що надсилає ті самі сигнали ([ADR 0006](../decisions/0006-operator-app.md)). |
 
@@ -125,7 +120,7 @@ FastAPI + uvicorn у фоновому потоці програми (`main` за
 | `step: "game over"`, `waiting_for: "new_game"` | кінець гри: переможець, фінальний рахунок | розставляє дошку заново, «Play again» → `new-game` |
 
 На всіх екранах, крім кінця гри: рахунок, `message` («For the players») і «Other signals»: «Card given to bot»
-(`card-given`), «Keep destroyed» (`keep-removed`; зникає, щойно Keep знищено), «End game» (`end-game`, з підтвердженням). Після сигналу кнопка
+(`card-given`), «End game» (`end-game`, з підтвердженням). Після сигналу кнопка
 неактивна, поки стан бота не зміниться (до 8 с), щоб не надіслати двічі. Без зв'язку сторінка показує останній стан
 і не дає надсилати. Інтерфейс англійською; шрифти лежать у `app/static/vendor/fonts/`.
 Небо на тлі показує пору доби в грі (`app/static/sky.js`): Світанок — ранок, День (зокрема карта наказу й бій) —
