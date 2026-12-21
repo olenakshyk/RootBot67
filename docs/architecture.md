@@ -97,7 +97,7 @@ flowchart TB
 - **`Scanner`** — огляд: рука стає в оглядові пози й знімає кадри на зупинках (спершу майже згори; на `RecheckRequest` детектора сам вирішує, як дознімати). Поки поз немає: один кадр з поточного місця на кожен огляд. Заплановано: кадр зблизька перед захватом. Код: [`robot/scan.py`](../src/rootbot/robot/scan.py).
 - **`gripper`** — гріппер руки: позиція 0.0 (закрито) .. 1.0 (відкрито), тип за config `robot.gripper` (`mock` | `ufactory` | `somatic`). Решта коду знає лише `Protocol` `Gripper`. Код: [`robot/gripper.py`](../src/rootbot/robot/gripper.py), деталі: [robot.md](robot.md).
 - **`arm`** — рука: `MockArm` (без робота, рухи пишуться в лог) і `XArm` (справжня, через xArm SDK; заплановано). Решта коду знає лише `Protocol` `Arm`, тож вони взаємозамінні. Код: [`robot/arm.py`](../src/rootbot/robot/arm.py).
-- **`hand_eye`** (заплановано) — де камера на руці: поза камери для будь-якої пози руки ([calibration.md](calibration.md)).
+- **`hand_eye`** — де камера на руці: поза камери для будь-якої пози руки ([calibration.md](calibration.md)). Код: [`robot/hand_eye.py`](../src/rootbot/robot/hand_eye.py).
 - **`transforms`** — перетворення точок і поз між системами координат: камера, фланець, робот, дошка. Код: [`robot/transforms.py`](../src/rootbot/robot/transforms.py).
 
 ### common — спільні типи
