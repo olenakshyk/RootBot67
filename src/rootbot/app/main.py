@@ -10,8 +10,8 @@ python -m rootbot.app.main
 3. передає їх Orchestrator і запускає його;
 4. помилки створення: TemporaryError -> повтор (startup.retries),
    FatalError -> зупинка з повідомленням;
-5. при будь-якому завершенні (кінець, помилка, Ctrl+C) рука йде в home, а гріппер
-   відкривається (відпускає фігурку, якщо тримав) і від'єднується.
+5. при будь-якому завершенні (кінець, помилка, Ctrl+C) рука йде в home, гріппер
+   відкривається (відпускає фігурку, якщо тримав) і від'єднується, а рука й камера закриваються.
 
 Аргумент: --config <config>
 Коди виходу: 0 — нормально, 1 — фатальна помилка, 130 — Ctrl+C.
@@ -132,6 +132,11 @@ def main(argv: list[str] | None = None) -> int:
             home_or_report(arm, server)
         if gripper is not None:
             release_or_report(gripper, server)
+        # руку — після гріппера: UFACTORY-гріппер керується через контролер руки
+        if arm is not None:
+            close_or_report("arm", arm.close, server)
+        if camera is not None:
+            close_or_report("camera", camera.close, server)
         log.info("===END===")
 
 
@@ -150,6 +155,16 @@ def home_or_report(arm: Arm, server: OperatorServer | None) -> None:
         log.exception("arm home failed")
         if server is not None:
             server.set_status(error=f"arm home failed: {e}")
+
+
+def close_or_report(what: str, close: Callable[[], None], server: OperatorServer | None) -> None:
+    """Закрити руку чи камеру наприкінці; збій лише в лозі й у статусі, як у home_or_report."""
+    try:
+        close()
+    except Exception as e:
+        log.exception(f"{what} close failed")
+        if server is not None:
+            server.set_status(error=f"{what} close failed: {e}")
 
 
 def release_or_report(gripper: Gripper, server: OperatorServer | None) -> None:

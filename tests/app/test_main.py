@@ -79,7 +79,8 @@ def test_main_starts_with_mocks(tmp_path, monkeypatch):
 
 
 def test_main_stops_on_fatal(tmp_path):
-    assert main_mod.main(["--config", str(_config(tmp_path, **{"robot.mock": False}))]) == 1
+    missing = str(tmp_path / "no_such_folder")  # camera.folder не існує -> FatalError
+    assert main_mod.main(["--config", str(_config(tmp_path, **{"camera.folder": missing}))]) == 1
 
 
 class StuckArm:
@@ -91,6 +92,35 @@ def test_home_failure_at_exit_is_reported():
     server = OperatorServer(die_max=6)
     main_mod.home_or_report(StuckArm(), server)
     assert server.current_state().error == "arm home failed: arm stuck"
+
+
+def test_main_closes_arm_and_camera_at_exit(tmp_path, monkeypatch):
+    closed = []
+
+    def recording(create, what):
+        def create_and_record(cfg):
+            device = create(cfg)
+            monkeypatch.setattr(device, "close", lambda: closed.append(what))
+            return device
+
+        return create_and_record
+
+    monkeypatch.setattr(main_mod, "create_arm", recording(main_mod.create_arm, "arm"))
+    monkeypatch.setattr(main_mod, "create_camera", recording(main_mod.create_camera, "camera"))
+    monkeypatch.setattr(main_mod, "create_operator_server", _server_with_end_game)
+
+    assert main_mod.main(["--config", str(_config(tmp_path))]) == 0
+    assert closed == ["arm", "camera"]
+
+
+def test_close_failure_at_exit_is_reported():
+    server = OperatorServer(die_max=6)
+
+    def broken() -> None:
+        raise RuntimeError("socket gone")
+
+    main_mod.close_or_report("arm", broken, server)
+    assert server.current_state().error == "arm close failed: socket gone"
 
 
 class RecordingGripper:

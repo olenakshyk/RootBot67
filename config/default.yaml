@@ -11,6 +11,16 @@ robot:
   speed_mm_s: 100            # TCP speed during play
   debug_speed_mm_s: 50       # TCP speed when testing new motion code
   acc_mm_s2: 500
+  joint_speed_deg_s: 20      # joint motions (taught poses: scan, home)
+  debug_joint_speed_deg_s: 10  # scripts/check_arm.py and first runs of new motion code
+  joint_acc_deg_s2: 200
+  move_timeout_s: 60         # a joint motion not finished this long -> ArmError (the controller hung)
+  # Set on the controller at every start (null = keep what the controller has); not saved in it
+  tcp_offset: null           # tool point from the flange [x, y, z, roll, pitch, yaw] (mm, deg); set in config/local.yaml
+  tcp_load: null             # gripper + camera: {weight_kg: ..., center_mm: [x, y, z]} from the flange; set in config/local.yaml
+  collision_sensitivity: 3   # 0..5; 0 disables collision detection, the vendor advises at least 3
+  virtual_walls: true        # controller safety boundary = robot.workspace_mm (the arm stops at it, even if code is wrong)
+  home_joints_deg: null      # 7 joint angles (deg) of the home pose; null = arm.home() stays in place - TBD
   home_pose_mm: [300, 0, 300, 180, 0, 0]   # x, y, z, roll, pitch, yaw (deg) - TBD
   # Heights relative to table surface (table_z comes from calibration)
   heights_mm:
@@ -18,21 +28,39 @@ robot:
     approach: 20
     grasp: 8                 # TBD: depends on piece height and gripper
     release: 2
-  # Software workspace limits in robot base frame (second layer after xArm Studio safety boundary)
+  # Workspace limits of the tool point in robot base frame: checked in code and, with
+  # robot.virtual_walls, set as the controller safety boundary
   workspace_mm:
     x: [100, 700]
     y: [-450, 450]
-    z: [-20, 400]
+    z: [-20, 750]            # scan poses are at z ~ 685 (config/calibration/scan_poses.yaml)
 
 camera:
-  source: realsense          # realsense | folder
+  source: pipewire           # pipewire (RealSense color via PipeWire, Linux, works on USB 2) | folder
   folder: data/samples       # where to read frames from if source: folder
-  index: 0
   resolution: [1920, 1080]
+  fps: 8                     # 1920x1080 color is at most 8 fps over USB 2 (1280x720: 15)
+  warmup_frames: 30          # frames dropped after start while auto exposure settles
+  timeout_ms: 5000           # no frame this long -> error
   intrinsics_file: config/calibration/camera.yaml
-  # Scan poses (x, y, z, roll, pitch, yaw; mm, deg; robot base frame) from which the whole board is seen - TBD
-  scan_poses: []
+  pipewire:                  # source: pipewire (GStreamer pipewiresrc); no exposure / white balance control
+    node: null               # PipeWire node name (pw-cli info <id>); null = find it (it depends on the USB port)
+    match: RealSense         # automatic search: video source whose description contains this ...
+    format: YUY2             # ... and which gives this format (RealSense color; depth / IR give others)
+  # Scan pose library (joints + what is seen from each), written by scripts/explore_scan_poses.py;
+  # the first pose starts every scan. No file -> the arm does not move, one frame from where it stands
+  scan_poses_file: config/calibration/scan_poses.yaml
   max_rechecks: 4            # how many times the detector may ask to look again before it must answer
+  settle_s: 0.5              # pause after the arm stops, before a frame (vibrations)
+  # Joint motions do not keep the camera height: only small steps go straight from pose to pose
+  direct_step_deg: 20        # every joint turns at most this -> straight; otherwise via the start pose
+  max_joint_step_deg: 60     # library poses are at most this from the start pose; an arm farther away does not move by itself
+  explore:                   # scripts/explore_scan_poses.py: candidates around the start pose (no calibration),
+                             # inside robot.workspace_mm and within camera.max_joint_step_deg of the start
+    shift_mm: 80             # start shifted by +-this in x and y (robot base frame) ...
+    lift_mm: 100             # ... lifted by this (sees more of the board) ...
+    tilt_deg: 12             # ... tilted by +-this in roll and pitch (another view angle)
+    keep: 7                  # how many poses to keep (in camera.scan_poses_file)
 
 board:
   map_file: config/maps/autumn.yaml
