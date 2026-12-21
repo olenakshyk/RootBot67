@@ -1,8 +1,24 @@
-# Example output of scripts/calibrate_board_to_robot.py.
+# Example output of scripts/calibrate_board_to_robot.py and scripts/calibrate_hand_eye.py.
 # Real files in this folder are generated per workstation and are not committed.
 board_to_robot:
   rotation_rad: 0.0
   translation_mm: [0.0, 0.0]
   table_z_mm: 0.0
+  max_residual_mm: 0.0
+  date: "YYYY-MM-DD"
+
+# Example output of scripts/calibrate_hand_eye.py (camera on the arm, docs/decisions/0005-camera-on-arm.md).
+hand_eye:
+  # Camera pose in the flange frame: rotation (Rodrigues vector, rad) and translation (mm)
+  camera_in_flange_rvec: [0.0, 0.0, 0.0]
+  camera_in_flange_tvec_mm: [0.0, 0.0, 0.0]
+  method: park               # tsai | park (both are computed, the better one is kept)
+  spread_mm: 0.0             # spread of the same board point seen from all poses (target < 1 mm)
+  poses: 0
+  date: "YYYY-MM-DD"
+board_plane:
+  # Plane a*x + b*y + c*z = d in the robot base frame (mm), from 4-6 touch points on the board surface
+  normal: [0.0, 0.0, 1.0]
+  d_mm: 0.0
   max_residual_mm: 0.0
   date: "YYYY-MM-DD"
