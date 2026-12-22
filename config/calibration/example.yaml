@@ -8,7 +8,7 @@ camera_matrix:               # 3x3: fx, fy (focal length, px), cx, cy (image cen
   - [0.0, 1400.0, 540.0]
   - [0.0, 0.0, 1.0]
 dist_coeffs: [0.0, 0.0, 0.0, 0.0, 0.0]  # lens distortion k1, k2, p1, p2, k3 (OpenCV order)
-image_size_px: [1920, 1080]  # frame size the camera was calibrated for: width, height
+resolution: [1920, 1080]     # frame size the camera was calibrated for: width, height
 
 # --- config/calibration/camera_mount.yaml (camera.mount_file; docs/calibration.md, step 3) ---
 # Camera pose in the flange frame (docs/decisions/0008-camera-pose-from-flange.md).
