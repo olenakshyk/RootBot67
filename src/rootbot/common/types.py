@@ -77,15 +77,20 @@ class Pose:
     """Поза в просторі: поворот + зсув (тверде перетворення), матриця 4×4, мм.
 
     Поза B у системі A перетворює точку, задану в системі B, у систему A. Імена — `<що>_in_<де>`
-    (docs/contributing.md -> Код): `arm_pose_in_base` — фланець руки в системі основи робота; тоді
-    `arm_pose_in_base @ camera_in_arm` = `camera_in_base`, камера в системі основи.
+    (docs/contributing.md -> Код): `arm_in_base` — фланець руки в системі основи робота; тоді
+    `arm_in_base @ camera_in_arm` = `camera_in_base`, камера в системі основи.
     """
 
     matrix: npt.NDArray[np.float64]
 
     def __post_init__(self) -> None:
-        if self.matrix.shape != (4, 4):
-            raise ValueError(f"Pose: expected a 4x4 matrix, got {self.matrix.shape}")
+        """Власна копія матриці лише для читання: поза не змінюється ні через переданий масив,
+        ні через .matrix / .rotation / .translation."""
+        matrix = np.array(self.matrix, dtype=np.float64)
+        if matrix.shape != (4, 4):
+            raise ValueError(f"Pose: expected a 4x4 matrix, got {matrix.shape}")
+        matrix.flags.writeable = False
+        object.__setattr__(self, "matrix", matrix)
 
     @staticmethod
     def identity() -> Pose:
