@@ -224,7 +224,7 @@ class Detector:
     def _estimate_pose(self, view: BoardHomography, frame: ScanFrame) -> Pose | None:
         if self.pose_estimator is None:
             return None
-        return self.pose_estimator.estimate(view, frame.arm_pose_in_base)
+        return self.pose_estimator.estimate(view, frame.arm_in_base)
 
     def _board_pose(self) -> Pose | None:
         """Пози дошки з усіх кадрів огляду -> одна (кадри без пози не враховуються)."""
