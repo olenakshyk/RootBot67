@@ -33,14 +33,14 @@ class BoardPoseEstimator:
         self,
         camera_matrix: npt.NDArray[np.float64],
         dist_coeffs: npt.NDArray[np.float64],
-        image_size_px: tuple[int, int],
+        resolution: tuple[int, int],
         camera_in_arm: Pose,
         *,
         max_reprojection_px: float,
     ) -> None:
         self.camera_matrix = camera_matrix  # 3x3: fx, fy (фокус, px), cx, cy (центр кадру, px)
         self.dist_coeffs = dist_coeffs  # викривлення лінзи (k1, k2, p1, p2, k3), як в OpenCV
-        self.image_size_px = image_size_px  # кадр, для якого калібрували камеру: ширина, висота
+        self.resolution = resolution  # кадр, для якого калібрували камеру: ширина, висота
         self.camera_in_arm = camera_in_arm  # кріплення камери: камера в системі фланця
         self.max_reprojection_px = max_reprojection_px
 
@@ -50,10 +50,10 @@ class BoardPoseEstimator:
         за max_reprojection_px."""
         if arm_pose_in_base is None:
             return None
-        if view.frame_size != self.image_size_px:
+        if view.frame_size != self.resolution:
             log.warning(
                 f"board pose: frame {view.frame_size} differs from the calibrated "
-                f"{self.image_size_px}, pose skipped"
+                f"{self.resolution}, pose skipped"
             )
             return None
         if len(view.frame_points_px) < 4:
@@ -132,7 +132,7 @@ def create_board_pose_estimator(cfg: dict) -> BoardPoseEstimator | None:
     return BoardPoseEstimator(
         np.array(camera["camera_matrix"], dtype=np.float64),
         np.array(camera["dist_coeffs"], dtype=np.float64),
-        tuple(camera["image_size_px"]),
+        tuple(camera["resolution"]),
         Pose.from_xyz_rpy(*mount["xyz_mm"], *mount["rpy_deg"]),
         max_reprojection_px=cfg["vision"]["board_pose"]["max_reprojection_px"],
     )

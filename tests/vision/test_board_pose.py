@@ -149,7 +149,7 @@ def test_estimator_is_built_from_calibration_files(tmp_path):
             {
                 "camera_matrix": K.tolist(),
                 "dist_coeffs": DIST.tolist(),
-                "image_size_px": list(FRAME),
+                "resolution": list(FRAME),
             }
         )
     )
