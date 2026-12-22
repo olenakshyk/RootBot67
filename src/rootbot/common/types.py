@@ -77,8 +77,8 @@ class Pose:
     """Поза в просторі: поворот + зсув (тверде перетворення), матриця 4×4, мм.
 
     Поза B у системі A перетворює точку, задану в системі B, у систему A. Імена — `<що>_in_<де>`
-    (docs/contributing.md -> Код): `arm_pose_in_base` — фланець руки в системі основи робота; тоді
-    `arm_pose_in_base @ camera_in_arm` = `camera_in_base`, камера в системі основи.
+    (docs/contributing.md -> Код): `arm_in_base` — фланець руки в системі основи робота; тоді
+    `arm_in_base @ camera_in_arm` = `camera_in_base`, камера в системі основи.
     """
 
     matrix: npt.NDArray[np.float64]

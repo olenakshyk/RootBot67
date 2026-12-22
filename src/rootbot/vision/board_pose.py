@@ -3,7 +3,7 @@
 BoardPoseEstimator — поза з одного кадру: пари точок «піксель кадру ↔ точка дошки» (BoardHomography)
 + параметри камери + поза руки в мить знімка -> поза дошки в системі основи:
 
-    board_in_base = arm_pose_in_base @ camera_in_arm @ board_in_camera  # board_in_camera: solvePnP
+    board_in_base = arm_in_base @ camera_in_arm @ board_in_camera  # board_in_camera: solvePnP
 
 «arm» — фланець руки (docs/decisions/0008-camera-pose-from-flange.md).
 
@@ -44,11 +44,11 @@ class BoardPoseEstimator:
         self.camera_in_arm = camera_in_arm  # кріплення камери: камера в системі фланця
         self.max_reprojection_px = max_reprojection_px
 
-    def estimate(self, view: BoardHomography, arm_pose_in_base: Pose | None) -> Pose | None:
+    def estimate(self, view: BoardHomography, arm_in_base: Pose | None) -> Pose | None:
         """board_in_base з одного кадру або None: поза руки невідома, кадр іншого розміру,
         замало точок або знайдена поза промахується повз точки кадру більше
         за max_reprojection_px."""
-        if arm_pose_in_base is None:
+        if arm_in_base is None:
             return None
         if view.frame_size != self.resolution:
             log.warning(
@@ -79,7 +79,7 @@ class BoardPoseEstimator:
         m[:3, :3] = rotation
         m[:3, 3] = tvec.ravel()
         board_in_camera = Pose(m)
-        return arm_pose_in_base @ self.camera_in_arm @ board_in_camera
+        return arm_in_base @ self.camera_in_arm @ board_in_camera
 
 
 def get_final_pose_estimation(
