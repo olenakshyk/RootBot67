@@ -84,18 +84,19 @@ class BoardPoseEstimator:
 
 def get_final_pose_estimation(
     poses: list[Pose], board_size_mm: tuple[float, float], max_spread_mm: float
-) -> tuple[Pose | None, float]:
-    """Пози дошки з кадрів одного огляду -> одна поза й розкид (мм).
+) -> Pose | None:
+    """Пози дошки з кадрів одного огляду -> одна поза.
 
     Розбіжність двох поз міряємо там, де вона важить для руки: на 4 кутах дошки (найбільший
     зсув кута, мм) — так поворот і зсув зводяться до одного числа. Кадри, чиї кути далі за
     max_spread_mm від медіани, відкидаються; з двох кадрів медіана — їхня середина, тож їх
     порівнюємо між собою: далі за max_spread_mm — відкидаються обидва. Решта усереднюється
     (зсув — середнє, поворот — найближча матриця повороту до середньої). Розкид — найбільший
-    зсув кута залишених від результату. Якщо поз немає або відкинуто більше половини — (None, inf).
+    зсув кута залишених від результату, іде в лог. Якщо поз немає або відкинуто більше половини —
+    None.
     """
     if not poses:
-        return None, float("inf")
+        return None
     w, h = board_size_mm
     corners = [(0.0, 0.0, 0.0), (w, 0.0, 0.0), (w, h, 0.0), (0.0, h, 0.0)]
     points = np.array([[p.apply(*c) for c in corners] for p in poses])  # поза × кут × xyz
@@ -108,7 +109,7 @@ def get_final_pose_estimation(
     kept = [p for p, k in zip(poses, keep, strict=True) if k]
     if len(kept) * 2 < len(poses):
         log.warning(f"board pose: no agreement between frames (corner offsets {off.round(1)} mm)")
-        return None, float("inf")
+        return None
     if len(kept) < len(poses):
         log.info(f"board pose: {len(poses) - len(kept)}/{len(poses)} frames dropped as outliers")
     u, _, vt = np.linalg.svd(sum(p.rotation for p in kept))
@@ -119,7 +120,8 @@ def get_final_pose_estimation(
     fused = Pose(m)
     fused_points = np.array([fused.apply(*c) for c in corners])
     spread = float(np.linalg.norm(points[keep] - fused_points, axis=2).max())
-    return fused, spread
+    log.info(f"board pose from {len(poses)} frames, spread {spread:.1f} mm")
+    return fused
 
 
 def create_board_pose_estimator(cfg: dict) -> BoardPoseEstimator | None:

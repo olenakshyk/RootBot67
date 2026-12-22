@@ -231,12 +231,9 @@ class Detector:
         poses = [v.board_pose for v in self._views if v.board_pose is not None]
         if not poses:
             return None
-        pose, spread = get_final_pose_estimation(
+        return get_final_pose_estimation(
             poses, self.board_detector.board_size_mm, self.max_pose_spread_mm
         )
-        if pose is not None:
-            log.info(f"board pose from {len(poses)} frames, spread {spread:.1f} mm")
-        return pose
 
     def _touching(self, mask: BoardMask) -> list[ClearingId]:
         """Галявини, яких торкається маска."""
