@@ -25,6 +25,11 @@ def test_no_poses_give_none():
     assert get_final_pose_estimation([], BOARD_MM, 5) == (None, float("inf"))
 
 
+def test_two_frames_farther_apart_than_max_spread_give_no_pose():
+    pose, _ = get_final_pose_estimation([board_at(100, 0), board_at(109, 0)], BOARD_MM, 5)
+    assert pose is None
+
+
 def test_translation_is_averaged_and_spread_reported():
     pose, spread = get_final_pose_estimation([board_at(100, 0), board_at(104, 0)], BOARD_MM, 5)
     assert pose.translation == pytest.approx((102, 0, 0))
