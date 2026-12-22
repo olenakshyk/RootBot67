@@ -45,3 +45,12 @@ def test_inverse_undoes_pose():
 def test_rejects_wrong_shape():
     with pytest.raises(ValueError):
         Pose(np.eye(3))
+
+
+def test_pose_keeps_its_own_read_only_matrix():
+    m = np.eye(4)
+    pose = Pose(m)
+    m[0, 3] = 100
+    assert pose.translation == pytest.approx((0, 0, 0))
+    with pytest.raises(ValueError):
+        pose.translation[0] = 100

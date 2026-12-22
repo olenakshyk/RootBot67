@@ -84,8 +84,13 @@ class Pose:
     matrix: npt.NDArray[np.float64]
 
     def __post_init__(self) -> None:
-        if self.matrix.shape != (4, 4):
-            raise ValueError(f"Pose: expected a 4x4 matrix, got {self.matrix.shape}")
+        """Власна копія матриці лише для читання: поза не змінюється ні через переданий масив,
+        ні через .matrix / .rotation / .translation."""
+        matrix = np.array(self.matrix, dtype=np.float64)
+        if matrix.shape != (4, 4):
+            raise ValueError(f"Pose: expected a 4x4 matrix, got {matrix.shape}")
+        matrix.flags.writeable = False
+        object.__setattr__(self, "matrix", matrix)
 
     @staticmethod
     def identity() -> Pose:
