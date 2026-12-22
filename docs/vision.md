@@ -94,13 +94,13 @@ flowchart LR
 
 **Де це в коді.** Позу дошки вже рахуємо; бракує пози руки й файлів калібрування.
 
-- `robot/scan.py`: `Scanner` віддає кадри огляду як `ScanFrame(image, arm_pose_in_base)` — кадр і поза фланця
-  в мить знімка. Поки `arm_pose_in_base` завжди `None`: позу віддаватиме рука разом з рухом по позах огляду.
+- `robot/scan.py`: `Scanner` віддає кадри огляду як `ScanFrame(image, arm_in_base)` — кадр і поза фланця
+  в мить знімка. Поки `arm_in_base` завжди `None`: позу віддаватиме рука разом з рухом по позах огляду.
 - `vision/board_detector.py`: `BoardHomography` несе пари точок, що узгоджуються з гомографією (inliers):
   `frame_points_px` (де точка на кадрі), `board_points_px` (де вона на еталоні) і масштаб еталона `px_per_mm`.
-- `vision/board_pose.py`: `BoardPoseEstimator.estimate(view, arm_pose_in_base)` — поза дошки з одного кадру.
+- `vision/board_pose.py`: `BoardPoseEstimator.estimate(view, arm_in_base)` — поза дошки з одного кадру.
   Пари точок → `cv2.solvePnP` (метод IPPE, для плоского об'єкта) → `cv2.solvePnPRefineLM` (уточнення за всіма
-  точками) → `board_in_camera`. Далі `board_in_base = arm_pose_in_base @ camera_in_arm @ board_in_camera`
+  точками) → `board_in_camera`. Далі `board_in_base = arm_in_base @ camera_in_arm @ board_in_camera`
   ([ADR 0008](decisions/0008-camera-pose-from-flange.md)). Кадр без пози руки, іншого розміру, ніж калібрований,
   або з середньою похибкою репроєкції понад `vision.board_pose.max_reprojection_px` позу не дає.
 - Параметри камери — з `config/calibration/camera.yaml`, кріплення камери на фланці — з

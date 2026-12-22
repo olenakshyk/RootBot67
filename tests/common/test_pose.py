@@ -30,9 +30,9 @@ def test_xyz_rpy_round_trip(xyz_rpy):
 
 def test_composition_order():
     """a @ b: спершу b, потім a — камера в основі = фланець в основі @ камера у фланці."""
-    arm_pose_in_base = Pose.from_xyz_rpy(0, 0, 500, 0, 0, 90)
+    arm_in_base = Pose.from_xyz_rpy(0, 0, 500, 0, 0, 90)
     camera_in_arm = Pose.from_xyz_rpy(50, 0, 0, 0, 0, 0)
-    camera_in_base = arm_pose_in_base @ camera_in_arm
+    camera_in_base = arm_in_base @ camera_in_arm
     assert camera_in_base.apply(0, 0, 0) == pytest.approx((0, 50, 500), abs=1e-9)
 
 
@@ -45,3 +45,12 @@ def test_inverse_undoes_pose():
 def test_rejects_wrong_shape():
     with pytest.raises(ValueError):
         Pose(np.eye(3))
+
+
+def test_pose_keeps_its_own_read_only_matrix():
+    m = np.eye(4)
+    pose = Pose(m)
+    m[0, 3] = 100
+    assert pose.translation == pytest.approx((0, 0, 0))
+    with pytest.raises(ValueError):
+        pose.translation[0] = 100

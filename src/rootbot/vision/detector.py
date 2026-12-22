@@ -164,7 +164,7 @@ class Detector:
 
     def refine(self, observation: BoardObservation, frames: list[ScanFrame]) -> Result:
         """Уточнити спостереження новими кадрами: оновлюються галявини, які на них видно цілком;
-        поза дошки зводиться заново з усіх кадрів огляду."""
+        поза дошки зводиться заново з усіх кадрів огляду; не звелася — лишається попередня."""
         if not self._detected:
             raise RuntimeError("Detector.refine() before detect()")
         copy = replace(
@@ -175,7 +175,7 @@ class Detector:
         views = self._find_boards(frames)
         self._views += views
         copy, recheck = self._observe(copy, views)
-        copy.board_pose = self._board_pose()
+        copy.board_pose = self._board_pose() or observation.board_pose
         return copy, recheck
 
     # --- цілі огляду ---
@@ -228,19 +228,16 @@ class Detector:
     def _estimate_pose(self, view: BoardHomography, frame: ScanFrame) -> Pose | None:
         if self.pose_estimator is None:
             return None
-        return self.pose_estimator.estimate(view, frame.arm_pose_in_base)
+        return self.pose_estimator.estimate(view, frame.arm_in_base)
 
     def _board_pose(self) -> Pose | None:
         """Пози дошки з усіх кадрів огляду -> одна (кадри без пози не враховуються)."""
         poses = [v.board_pose for v in self._views if v.board_pose is not None]
         if not poses:
             return None
-        pose, spread = get_final_pose_estimation(
+        return get_final_pose_estimation(
             poses, self.board_detector.board_size_mm, self.max_pose_spread_mm
         )
-        if pose is not None:
-            log.info(f"board pose from {len(poses)} frames, spread {spread:.1f} mm")
-        return pose
 
     def _touching(self, mask: BoardMask) -> list[ClearingId]:
         """Галявини, яких торкається маска."""

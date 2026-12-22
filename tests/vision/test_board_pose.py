@@ -22,17 +22,20 @@ def board_at(x, y, yaw=0.0):
 
 
 def test_no_poses_give_none():
-    assert get_final_pose_estimation([], BOARD_MM, 5) == (None, float("inf"))
+    assert get_final_pose_estimation([], BOARD_MM, 5) is None
 
 
-def test_translation_is_averaged_and_spread_reported():
-    pose, spread = get_final_pose_estimation([board_at(100, 0), board_at(104, 0)], BOARD_MM, 5)
+def test_two_frames_farther_apart_than_max_spread_give_no_pose():
+    assert get_final_pose_estimation([board_at(100, 0), board_at(109, 0)], BOARD_MM, 5) is None
+
+
+def test_translation_is_averaged():
+    pose = get_final_pose_estimation([board_at(100, 0), board_at(104, 0)], BOARD_MM, 5)
     assert pose.translation == pytest.approx((102, 0, 0))
-    assert spread == pytest.approx(2)
 
 
 def test_rotation_is_averaged_and_stays_a_rotation():
-    pose, _ = get_final_pose_estimation(
+    pose = get_final_pose_estimation(
         [board_at(0, 0, yaw=1.0), board_at(0, 0, yaw=-1.0)], BOARD_MM, 20
     )
     assert np.allclose(pose.rotation, np.eye(3), atol=1e-6)
@@ -41,18 +44,14 @@ def test_rotation_is_averaged_and_stays_a_rotation():
 def test_small_rotation_counts_at_the_far_corner():
     """0.5° — ~6 мм на дальньому куті дошки: такий кадр уже викид при 3 мм."""
     poses = [board_at(0, 0), board_at(0, 0), board_at(0, 0, yaw=0.5)]
-    pose, spread = get_final_pose_estimation(poses, BOARD_MM, 3)
+    pose = get_final_pose_estimation(poses, BOARD_MM, 3)
     assert np.allclose(pose.rotation, np.eye(3))
-    assert spread == pytest.approx(0)
 
 
 @pytest.mark.parametrize("xs", [(0, 50), (0, 50, 100)])
 def test_no_agreement_gives_none(xs):
     """Кадри не погоджуються — краще не знати позу, ніж узяти випадкову."""
-    assert get_final_pose_estimation([board_at(x, 0) for x in xs], BOARD_MM, 5) == (
-        None,
-        float("inf"),
-    )
+    assert get_final_pose_estimation([board_at(x, 0) for x in xs], BOARD_MM, 5) is None
 
 
 # --- BoardPoseEstimator: камера 1920x1080, дошку видно з ~500 мм ---
@@ -62,7 +61,7 @@ K = np.array([[1400.0, 0, 960], [0, 1400.0, 540], [0, 0, 1]])
 DIST = np.array([0.08, -0.05, 0.0, 0.0, 0.0])  # трохи викривлена лінза
 PX_PER_MM = 2.0
 CAMERA_IN_ARM = Pose.from_xyz_rpy(60, 0, 40, 0, 0, 90)
-ARM_POSE_IN_BASE = Pose.from_xyz_rpy(300, 100, 600, 180, 0, 0)  # фланець над столом, дивиться вниз
+ARM_IN_BASE = Pose.from_xyz_rpy(300, 100, 600, 180, 0, 0)  # фланець над столом, дивиться вниз
 BOARD_IN_CAMERA = Pose.from_xyz_rpy(-280, -210, 520, 8, -5, 3)
 
 
@@ -98,14 +97,14 @@ def view_of(board_in_camera, noise_px=0.0, frame_size=FRAME):
 
 
 def test_estimate_finds_the_board_in_the_robot_base():
-    board_in_base = estimator().estimate(view_of(BOARD_IN_CAMERA), ARM_POSE_IN_BASE)
-    expected = ARM_POSE_IN_BASE @ CAMERA_IN_ARM @ BOARD_IN_CAMERA
+    board_in_base = estimator().estimate(view_of(BOARD_IN_CAMERA), ARM_IN_BASE)
+    expected = ARM_IN_BASE @ CAMERA_IN_ARM @ BOARD_IN_CAMERA
     assert np.allclose(board_in_base.matrix, expected.matrix, atol=1e-3)
 
 
 def test_small_pixel_noise_still_gives_a_pose_within_a_millimetre():
-    board_in_base = estimator().estimate(view_of(BOARD_IN_CAMERA, noise_px=0.5), ARM_POSE_IN_BASE)
-    expected = ARM_POSE_IN_BASE @ CAMERA_IN_ARM @ BOARD_IN_CAMERA
+    board_in_base = estimator().estimate(view_of(BOARD_IN_CAMERA, noise_px=0.5), ARM_IN_BASE)
+    expected = ARM_IN_BASE @ CAMERA_IN_ARM @ BOARD_IN_CAMERA
     far_corner = (BOARD_MM[0], BOARD_MM[1], 0)
     assert (
         np.linalg.norm(np.subtract(board_in_base.apply(*far_corner), expected.apply(*far_corner)))
@@ -120,13 +119,13 @@ def test_unknown_arm_pose_gives_none():
 def test_frame_of_another_size_gives_none():
     """Параметри камери — для 1920x1080; на кадрі іншого розміру фокус і центр інші."""
     view = view_of(BOARD_IN_CAMERA, frame_size=(1280, 720))
-    assert estimator().estimate(view, ARM_POSE_IN_BASE) is None
+    assert estimator().estimate(view, ARM_IN_BASE) is None
 
 
 def test_pose_that_misses_the_points_gives_none():
     """Точки «пливуть» на десятки px (хибні пари, не та камера) — такій позі не віримо."""
     view = view_of(BOARD_IN_CAMERA, noise_px=20)
-    assert estimator().estimate(view, ARM_POSE_IN_BASE) is None
+    assert estimator().estimate(view, ARM_IN_BASE) is None
 
 
 def config(tmp_path):
@@ -149,7 +148,7 @@ def test_estimator_is_built_from_calibration_files(tmp_path):
             {
                 "camera_matrix": K.tolist(),
                 "dist_coeffs": DIST.tolist(),
-                "image_size_px": list(FRAME),
+                "resolution": list(FRAME),
             }
         )
     )
@@ -157,6 +156,6 @@ def test_estimator_is_built_from_calibration_files(tmp_path):
         yaml.safe_dump({"camera_in_arm": {"xyz_mm": [60, 0, 40], "rpy_deg": [0, 0, 90]}})
     )
     built = create_board_pose_estimator(config(tmp_path))
-    board_in_base = built.estimate(view_of(BOARD_IN_CAMERA), ARM_POSE_IN_BASE)
-    expected = ARM_POSE_IN_BASE @ CAMERA_IN_ARM @ BOARD_IN_CAMERA
+    board_in_base = built.estimate(view_of(BOARD_IN_CAMERA), ARM_IN_BASE)
+    expected = ARM_IN_BASE @ CAMERA_IN_ARM @ BOARD_IN_CAMERA
     assert np.allclose(board_in_base.matrix, expected.matrix, atol=1e-3)

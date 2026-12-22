@@ -46,7 +46,7 @@ class FakePoseEstimator:
     def __init__(self, poses=()):
         self.poses = list(poses)
 
-    def estimate(self, view, arm_pose_in_base):
+    def estimate(self, view, arm_in_base):
         return self.poses.pop(0) if self.poses else None
 
 
@@ -333,3 +333,11 @@ def test_refine_adds_its_frames_to_board_pose():
     refined, _ = d.refine(obs, [FRAME])
     assert obs.board_pose.translation == pytest.approx((300, 0, 0))
     assert refined.board_pose.translation == pytest.approx((302, 0, 0))
+
+
+def test_refine_keeps_the_board_pose_when_fusing_fails():
+    d = detector([view(), view()], [[]], poses=[board_at(300, 0), board_at(320, 0)])
+    obs, _ = scan_and_detect(d)
+    d.model.boxes = [[]]
+    refined, _ = d.refine(obs, [FRAME])  # обидва кадри далі за 5 мм від медіани: зведення порожнє
+    assert refined.board_pose.translation == pytest.approx((300, 0, 0))
