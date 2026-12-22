@@ -89,17 +89,21 @@ def get_final_pose_estimation(
 
     Розбіжність двох поз міряємо там, де вона важить для руки: на 4 кутах дошки (найбільший
     зсув кута, мм) — так поворот і зсув зводяться до одного числа. Кадри, чиї кути далі за
-    max_spread_mm від медіани, відкидаються; решта усереднюється (зсув — середнє, поворот —
-    найближча матриця повороту до середньої). Розкид — найбільший зсув кута залишених від
-    результату. Якщо поз немає або відкинуто більше половини — (None, inf).
+    max_spread_mm від медіани, відкидаються; з двох кадрів медіана — їхня середина, тож їх
+    порівнюємо між собою: далі за max_spread_mm — відкидаються обидва. Решта усереднюється
+    (зсув — середнє, поворот — найближча матриця повороту до середньої). Розкид — найбільший
+    зсув кута залишених від результату. Якщо поз немає або відкинуто більше половини — (None, inf).
     """
     if not poses:
         return None, float("inf")
     w, h = board_size_mm
     corners = [(0.0, 0.0, 0.0), (w, 0.0, 0.0), (w, h, 0.0), (0.0, h, 0.0)]
     points = np.array([[p.apply(*c) for c in corners] for p in poses])  # поза × кут × xyz
-    median = np.median(points, axis=0)
-    off = np.linalg.norm(points - median, axis=2).max(axis=1)  # найбільший зсув кута, мм
+    if len(poses) == 2:
+        off = np.full(2, np.linalg.norm(points[0] - points[1], axis=1).max())
+    else:
+        median = np.median(points, axis=0)
+        off = np.linalg.norm(points - median, axis=2).max(axis=1)  # найбільший зсув кута, мм
     keep = off <= max_spread_mm
     kept = [p for p, k in zip(poses, keep, strict=True) if k]
     if len(kept) * 2 < len(poses):
