@@ -8,6 +8,24 @@ robot:
     max_pulse: 850           # full stroke in SDK pulses (fully open)
     speed_rpm: 2000          # gripper motor speed, r/min
     timeout_s: 10            # how long set_position waits for the gripper to reach the target
+  # Fingertips of each gripper for the collision map (app/collisions/, ADR 0009), mm.
+  # The selected gripper (robot.gripper) must have all values, otherwise the bot does not start.
+  # null = not known here: real values of closed-source grippers go only to config/local.yaml.
+  gripper_fingers:
+    mock:                    # no hardware: about the size of a real parallel gripper, rounded
+      tip_width_mm: 22       # along the axis the fingers close on
+      tip_thickness_mm: 24   # across it
+      max_opening_mm: 99     # largest gap between the fingertips
+    ufactory:
+      tip_width_mm: null
+      tip_thickness_mm: null
+      max_opening_mm: null
+    somatic:
+      tip_width_mm: null
+      tip_thickness_mm: null
+      max_opening_mm: null
+  grasp_margin_mm: 3         # gap between a fingertip and the piece it holds or its neighbours
+  plan_margin_mm: 4          # bigger gap when MovePlanner picks a free spot, so the Manipulator has room to grasp; >= grasp_margin_mm
   speed_mm_s: 100            # TCP speed during play
   debug_speed_mm_s: 50       # TCP speed when testing new motion code
   acc_mm_s2: 500
@@ -51,7 +69,6 @@ board:
   # Score track cells 0..game.win_points [x, y] in board mm, for the bot's score token - TBD.
   # Empty: the score token is not moved; otherwise exactly game.win_points + 1 points
   score_track_mm: []
-  piece_spacing_mm: 30       # min distance between piece centers when placing (piece + gripper fingers) - TBD
   max_shift_mm: 3            # board pose changed more than this since the last scan -> tell the operator
   warp_px_per_mm: 2
 

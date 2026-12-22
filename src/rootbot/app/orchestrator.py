@@ -13,6 +13,10 @@ TurnContext.actions лише після планування.
 стан і дошка не розходяться, а ПО не рахуються двічі. Кроки виконують кожну дію, перш ніж
 планувати наступну.
 
+Карту дошки (BoardMap, docs/decisions/0009-collision-map.md) веде лише Orchestrator: огляд ->
+update, вдале переміщення руки -> move; після невдалого переміщення повторний огляд галявини знову
+дає update. MovePlanner її лише читає.
+
 Галявину, якої не знає MovePlanner (ClearingNeedsScan), крок оглядає й повторюється (Step.update):
 спершу виконує вже сплановані переміщення, потім частковий огляд цієї галявини, як після боїв.
 Не знає її й після огляду — звичайний невдалий крок: повтори, потім людина (RetryOrAskHuman).
@@ -28,6 +32,7 @@ from dataclasses import dataclass, field
 import py_trees
 from py_trees.common import Status
 
+from rootbot.app.collisions.board_map import BoardMap
 from rootbot.app.move_planner import ClearingNeedsScan, MovePlanner
 from rootbot.app.operator_ui import (
     ANSWERS,
@@ -102,6 +107,7 @@ class Orchestrator:
         scanner: Scanner,
         detector: Detector,
         board: Board,
+        board_map: BoardMap,
         planner: MovePlanner,
         manipulator: Manipulator,
         server: OperatorServer,
@@ -111,6 +117,7 @@ class Orchestrator:
         self.scanner = scanner
         self.detector = detector
         self.board = board
+        self.board_map = board_map  # що де стоїть на дошці; змінює лише Orchestrator
         self.game: dict = cfg["game"]  # параметри бота: game.birdsong, game.move, ...
         self.planner = planner
         self.manipulator = manipulator
@@ -217,7 +224,8 @@ class Orchestrator:
         2. розпізнати (detect); огляд, що не покрив жодної галявини (з request.clearings, якщо
            задано), — знову з кроку 1 для всієї цілі, а після ліміту — TemporaryError;
         3. уточнювати, поки детектору є що переглянути (refine).
-        Повертає найкраще, що є."""
+        Найкраще, що є, оновлює BoardMap (галявини з request.clearings або всі видимі) і
+        повертається."""
         rechecks = 0
         while True:
             missing = self.detector.add_frames(self.scanner.scan(request), target=target)
@@ -236,6 +244,7 @@ class Orchestrator:
             obs, recheck = self.detector.refine(obs, self.scanner.scan(recheck))
         if recheck:
             log.warning(f"still unsure after {rechecks} rechecks: {recheck}")
+        self.board_map.update(obs, request.clearings if request is not None else None)
         return obs
 
     @staticmethod
@@ -252,8 +261,8 @@ class Orchestrator:
         return f"scan covers none of the requested clearings {request.clearings}"
 
     def scan_clearings(self, clearings: list[ClearingId], reason: RecheckReason) -> None:
-        """Частковий огляд лише `clearings`: оновлює на них GameState і MovePlanner. Keep — як
-        бачить огляд."""
+        """Частковий огляд лише `clearings`: оновлює на них BoardMap, GameState і MovePlanner.
+        Keep — як бачить огляд."""
         obs = self.observe_board(
             target=self.detector.clearings_mask(clearings),
             request=RecheckRequest(clearings, [reason]),
@@ -326,14 +335,16 @@ class Orchestrator:
 
     def run_arm_actions(self) -> None:
         """Виконати дії з черги по черзі. Переміщення знімається з дії лише після успіху, тоді ж
-        MovePlanner оновлює картину дошки (done); коли всі переміщення дії вдалися — зміна даних
-        (apply), і дія знімається з черги. Дія закінчила гру — GameOver."""
+        MovePlanner знімає ціль (done), а BoardMap переносить кота (move); коли всі переміщення
+        дії вдалися — зміна даних (apply), і дія знімається з черги. Дія закінчила гру —
+        GameOver."""
         while self.ctx.arm_actions:
             action = self.ctx.arm_actions[0]
             while action.tasks:
                 task = action.tasks[0]
                 self.manipulator.move(task)
-                self.planner.done(task)
+                source, target = self.planner.done(task)
+                self.board_map.move(task, source, target)
                 action.tasks.pop(0)
             action.apply()
             self.ctx.arm_actions.pop(0)

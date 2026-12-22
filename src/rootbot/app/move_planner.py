@@ -6,27 +6,30 @@
 Приклад: Move(3 -> 7, 2 воїни) -> яких саме двох котів узяти на галявині 3 і на які вільні місця
 галявини 7 поставити.
 
-Детектор каже лише, хто де стоїть: фігурки по фракціях (BoardObservation.positions, звідси коти
-бота) і всі зайняті точки (BoardObservation.occupied: фігурки будь-якої фракції й виду, разом
-з Keep). Вільне місце планувальник шукає сам: точка в колі галявини (центр і радіус з мапи),
-найближча до центру, що не ближче за board.piece_spacing_mm до будь-якої зайнятої точки. Коли в колі
-такої точки немає, пошук іде далі за коло, поки точка лежить на дошці (board.size_mm) і найближча
-до центру саме цієї галявини: детектор зараховує фігурку на найближчу галявину, тож там вона
-лічиться на цю. Коли немає й там, бере найменш тісну точку кола — найдальшу від найближчої зайнятої
-точки.
+Що де стоїть на дошці, планувальник читає з BoardMap (docs/decisions/0009-collision-map.md):
+її веде Orchestrator — оновлює з огляду й після кожного вдалого переміщення руки. Чи вміщається
+кіт і чи пролізуть пальці, каже GraspPlanner, із зазором robot.plan_margin_mm: він не менший за
+robot.grasp_margin_mm, тож Manipulator має запас для власного захвату. Вільне місце планувальник
+шукає сам: точка в колі галявини (центр і радіус з мапи), найближча до центру, де кіт нікого не
+перекриває і пальці схвату можна опустити, нікого не зачепивши. Коли в колі такої точки немає,
+пошук іде далі за коло, поки точка лежить на дошці (board.size_mm) і найближча до центру саме цієї
+галявини: детектор зараховує фігурку на найближчу галявину, тож там вона лічиться на цю. Коли
+немає й там, бере найменш тісну точку кола — найдальшу від найближчої фігурки. Кут пальців для
+самого руху знаходить Manipulator. Котами бота вважаються лише його воїни.
 
 Заплановане планувальник тримає як цілі (goals): переміщення, яких рука ще не виконала, разом
 з жетоном рахунку. Кота, який уже є джерелом цілі, він удруге не бере, а місця, куди цілі ставлять
-фігурки, вважає зайнятими. Картину дошки (bot_positions, occupied) змінює лише done(task) — коли
-рука справді перенесла фігурку; drop_goals() забуває всі цілі (перерваний хід). Огляд між
-плануванням і done може трохи зсунути ту саму фігурку, тож точку кота з джерелом цілі він зіставляє
-в межах spacing_mm / 2.
+фігурки, вважає зайнятими. Свій стан — котів бота (bot_positions) — планувальник бере з огляду
+(process) і змінює в done(task), коли рука справді перенесла фігурку; done повертає галявини кінців
+задачі для BoardMap.move. drop_goals() забуває всі цілі (перерваний хід). Огляд між плануванням
+і done може трохи зсунути ту саму фігурку, тож точку кота з джерелом цілі він зіставляє в межах
+match_mm (vision.merge_mm).
 
-Огляд оновлює картину лише на галявинах, які бачив; решта галявин зберігає відомі планувальнику
-місця, а цілі лишаються як є. Коли треба взяти з галявини або поставити на галявину, якої
-планувальник не знає, він просить огляд — ClearingNeedsScan: Orchestrator оглядає цю галявину й
-повторює крок. Не знає — це для взяття менше відомих місць котів бота, не зайнятих цілями, ніж
-треба взяти, а для постановки — галявина, якої ще не покрив жоден огляд.
+Огляд оновлює котів бота лише на галявинах, які бачив; решта галявин зберігає відомі місця, а цілі
+лишаються як є. Коли треба взяти з галявини або поставити на галявину, якої планувальник не знає,
+він просить огляд — ClearingNeedsScan: Orchestrator оглядає цю галявину й повторює крок. Не знає —
+це для взяття менше відомих місць котів бота, не зайнятих цілями, ніж треба взяти, а для
+постановки — галявина, якої ще не покрив жоден огляд (BoardMap.scanned).
 
 Доріжка рахунку (board.score_track_mm) порожня — жетон рахунку бота не рухається, з попередженням;
 інакше в ній рівно game.win_points + 1 клітинка (0..win_points).
@@ -40,8 +43,14 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Literal
 
+from rootbot.app.collisions.board_map import BoardMap
+from rootbot.app.collisions.collision_service import CollisionService
+from rootbot.app.collisions.grasp_planner import GraspPlanner
+from rootbot.app.collisions.gripper_fingers import FingerGeometry, create_finger_geometry
+from rootbot.app.collisions.map2d import Map2D
+from rootbot.app.collisions.piece_on_map import PieceOnMap
 from rootbot.common.errors import FatalError, TemporaryError
-from rootbot.common.types import BoardPoint, ClearingId
+from rootbot.common.types import BoardPoint, ClearingId, PieceKind
 from rootbot.game.actions import Move, Recruit
 from rootbot.game.board import Board
 from rootbot.game.state import BOT
@@ -49,6 +58,8 @@ from rootbot.robot.manipulator import SUPPLY, Location, PieceMoveTask
 from rootbot.vision.observation import BoardObservation
 
 log = logging.getLogger(__name__)
+
+SPOT_STEP_MM = 5  # крок між кандидатами на вільне місце
 
 
 class ClearingNeedsScan(TemporaryError):
@@ -73,29 +84,35 @@ class MovePlanner:
     def __init__(
         self,
         board: Board,
-        board_size_mm: tuple[float, float],
+        board_map: BoardMap,
         score_track: list[BoardPoint],
-        spacing_mm: float,
+        fingers: FingerGeometry,
+        plan_margin_mm: float,
+        match_mm: float,
     ) -> None:
         self.board = board
-        self.board_size_mm = board_size_mm  # ширина, висота дошки, мм
+        self.board_map = board_map  # що де стоїть на дошці; веде Orchestrator, тут лише читання
         self.score_track = score_track  # клітинки доріжки рахунку 0..win_points, мм дошки
-        self.spacing_mm = spacing_mm  # мін. відстань між центрами фігурок (фігурка + пальці)
+        # кінчики пальців обраного схвату й зазор для планування (robot.plan_margin_mm)
+        self.grasp = GraspPlanner(CollisionService(), fingers, plan_margin_mm)
+        # та сама фігурка в різних оглядах: точки ближче за це (vision.merge_mm)
+        self.match_mm = match_mm
         self.bot_positions: dict[ClearingId, list[BoardPoint]] = {}  # де коти бота
-        self.occupied: dict[ClearingId, list[BoardPoint]] = {}  # усі зайняті точки, з Keep
         self._goals: list[_Goal] = []
 
     def process(
         self, observation: BoardObservation, clearings: list[ClearingId] | None = None
     ) -> None:
-        """Коти бота й зайняті точки на галявинах, які бачив огляд: на всіх з
-        observation.positions або лише на вказаних clearings. Інші галявини зберігають відомі
-        місця; цілі лишаються як є."""
+        """Коти бота на галявинах, які бачив огляд: на всіх з observation.positions або лише на
+        вказаних clearings. Інші галявини зберігають відомі місця; цілі лишаються як є."""
         if clearings is None:
             clearings = list(observation.positions)
         for c in clearings:
-            self.bot_positions[c] = list(observation.positions.get(c, {}).get(BOT, []))
-            self.occupied[c] = list(observation.occupied.get(c, []))
+            here = observation.positions.get(c, {})
+            # коти бота — лише воїни: будівлю чи жетон не беремо за кота
+            self.bot_positions[c] = [
+                pos.point for pos in here.get(BOT, []) if pos.kind == PieceKind.WARRIOR
+            ]
 
     @property
     def goals(self) -> list[PieceMoveTask]:
@@ -123,20 +140,23 @@ class MovePlanner:
             self._plan(point, clearing, SUPPLY, SUPPLY) for point in self._take(clearing, count)
         ]
 
-    def done(self, task: PieceMoveTask) -> None:
-        """Рука виконала task: ціль знято, картина дошки оновлена — на галявині source звільнена
-        точка, найближча до source в межах spacing_mm / 2 (огляд міг трохи зсунути ту саму
-        фігурку), на галявині target зайнята точка target. Ціль жетона рахунку лише знімається.
+    def done(self, task: PieceMoveTask) -> tuple[ClearingId | None, ClearingId | None]:
+        """Рука виконала task: ціль знято, коти бота оновлені — на галявині source звільнено
+        кота, найближчого до source в межах match_mm (огляд міг трохи зсунути ту саму
+        фігурку), на галявині target з'являється кіт у target. Ціль жетона рахунку лише знімається.
+        Повертає галявини джерела й цілі для BoardMap.move; None — запас або доріжка рахунку.
         Задача, якої немає серед цілей, — ValueError."""
         goal = next((goal for goal in self._goals if goal.task == task), None)
         if goal is None:
             raise ValueError(f"not a pending goal: {task}")
         self._goals.remove(goal)
-        if goal.source not in (SUPPLY, None):
-            self._release(goal.source, task.source)
-        if goal.target not in (SUPPLY, None):
-            self.bot_positions.setdefault(goal.target, []).append(task.target)
-            self.occupied[goal.target].append(task.target)
+        source = None if goal.source in (SUPPLY, None) else goal.source
+        target = None if goal.target in (SUPPLY, None) else goal.target
+        if source is not None:
+            self._release(source, task.source)
+        if target is not None:
+            self.bot_positions.setdefault(target, []).append(task.target)
+        return source, target
 
     def drop_goals(self) -> None:
         """Забути всі цілі (перерваний хід); картина дошки лишається як є."""
@@ -155,29 +175,35 @@ class MovePlanner:
         return [self._plan(self.score_track[old], None, self.score_track[new], None)]
 
     def free_spot(self, clearing: ClearingId) -> BoardPoint:
-        """Найближче до центру місце галявини, вільне від зайнятих точок (фігурки, Keep).
+        """Найближче до центру місце галявини, де кіт нікого не перекриває і пальці схвату
+        можна опустити, нікого не зачепивши. Місця, куди ставлять фігурки цілі, теж зайняті.
 
-        Кільця пошуку йдуть від центру через spacing_mm / 2. За radius_mm на кільці лишаються
+        Кільця пошуку йдуть від центру через SPOT_STEP_MM. За radius_mm на кільці лишаються
         точки на дошці, найближчі до центру цієї галявини (_counts_as): детектор зарахує фігурку
         там на цю галявину. Пошук закінчується на першому кільці без таких точок. Коли вільного
         місця немає й там — найменш тісне місце в колі галявини: точка, найдальша від найближчої
-        до неї зайнятої точки. Місця, куди ставлять фігурки цілі, теж зайняті. Галявина, якої
-        планувальник не знає, — ClearingNeedsScan."""
+        до неї фігурки. Галявина, якої планувальник не знає, — ClearingNeedsScan."""
         self._require_scanned(clearing)
         c = self.board[clearing]
-        planned = [goal.task.target for goal in self._goals if goal.target == clearing]
-        taken = self.occupied[clearing] + planned
+        planned = [
+            PieceOnMap(PieceKind.WARRIOR, goal.task.target, None)
+            for goal in self._goals
+            if goal.target == clearing
+        ]
+        known = self.board_map.map2d
+        map2d = Map2D(known.board_size_mm, known.pieces + planned)
+        taken = [piece.center for piece in self.board_map.pieces_on(clearing) + planned]
         best, best_clearance = c.center, -1.0
-        for r, ring in _rings(c.center, self.spacing_mm / 2):
+        for r, ring in _rings(c.center, SPOT_STEP_MM):
             inside = r <= c.radius_mm
             if not inside:
                 ring = [point for point in ring if self._counts_as(point, clearing)]
                 if not ring:
                     break
             for point in ring:
-                clearance = _clearance(point, taken)
-                if clearance >= self.spacing_mm:
+                if self._fits(map2d, point):
                     return point
+                clearance = _clearance(point, taken)
                 if inside and clearance > best_clearance:
                     best, best_clearance = point, clearance
         log.warning(
@@ -185,10 +211,17 @@ class MovePlanner:
         )
         return best
 
+    def _fits(self, map2d: Map2D, point: BoardPoint) -> bool:
+        """Кіт у point нікого не перекриває, і є кут, під яким пальці не зачеплять сусідів."""
+        cat = PieceOnMap(PieceKind.WARRIOR, point, None)
+        if cat in map2d.pieces:
+            return False  # тут уже стоїть такий самий кіт; GraspPlanner узяв би його за цього
+        return self.grasp.fits(map2d, cat) and self.grasp.grasp_yaw(map2d, cat) is not None
+
     def _counts_as(self, point: BoardPoint, clearing: ClearingId) -> bool:
         """Точка лежить на дошці й ближча до центру clearing, ніж до центру будь-якої іншої
         галявини: детектор зарахує фігурку в ній на clearing."""
-        w, h = self.board_size_mm
+        w, h = self.board_map.map2d.board_size_mm
         if not (0 <= point.x <= w and 0 <= point.y <= h):
             return False
         own = point.distance_to(self.board[clearing].center)
@@ -196,12 +229,12 @@ class MovePlanner:
         return all(own < point.distance_to(center) for center in others)
 
     def _require_scanned(self, clearing: ClearingId) -> None:
-        """ClearingNeedsScan, якщо галявину не покрив жоден огляд."""
-        if clearing not in self.occupied:
+        """ClearingNeedsScan, якщо галявину не покрив жоден огляд BoardMap."""
+        if not self.board_map.scanned(clearing):
             raise ClearingNeedsScan(clearing, "no scan has covered it")
 
     def _take(self, clearing: ClearingId, count: int) -> list[BoardPoint]:
-        """count відомих місць котів бота на clearing, що не ближче за spacing_mm / 2 до джерела
+        """count відомих місць котів бота на clearing, що не ближче за match_mm до джерела
         жодної цілі (огляд міг трохи зсунути ту саму фігурку). Таких місць менше —
         ClearingNeedsScan."""
         planned = [goal.task.source for goal in self._goals if goal.source == clearing]
@@ -213,18 +246,17 @@ class MovePlanner:
         return free[:count]
 
     def _release(self, clearing: ClearingId, point: BoardPoint) -> None:
-        """Прибирає з bot_positions і occupied галявини точку, найближчу до point у межах
-        spacing_mm / 2."""
-        for points in (self.bot_positions.get(clearing, []), self.occupied[clearing]):
-            nearest = self._nearest(points, point)
-            if nearest is None:
-                log.debug(f"clearing {clearing}: no piece near the moved one to release")
-            else:
-                points.remove(nearest)
+        """Прибирає з bot_positions галявини кота, найближчого до point у межах match_mm."""
+        positions = self.bot_positions.get(clearing, [])
+        nearest = self._nearest(positions, point)
+        if nearest is None:
+            log.debug(f"clearing {clearing}: no bot piece near the moved one to release")
+            return
+        positions.remove(nearest)
 
     def _nearest(self, points: list[BoardPoint], point: BoardPoint) -> BoardPoint | None:
-        """Точка з points, найближча до point, якщо вона не далі за spacing_mm / 2."""
-        near = [q for q in points if q.distance_to(point) <= self.spacing_mm / 2]
+        """Точка з points, найближча до point, якщо вона не далі за match_mm."""
+        near = [q for q in points if q.distance_to(point) <= self.match_mm]
         return min(near, key=point.distance_to, default=None)
 
     def _plan(
@@ -258,10 +290,10 @@ def _clearance(point: BoardPoint, taken: list[BoardPoint]) -> float:
     return min((point.distance_to(q) for q in taken), default=math.inf)
 
 
-def create_move_planner(cfg: dict, board: Board) -> MovePlanner:
-    """MovePlanner з config. board.score_track_mm порожній або без значення — жетон рахунку не
-    рухається; інакше рівно game.win_points + 1 точка (клітинки 0..win_points), інша довжина —
-    FatalError."""
+def create_move_planner(cfg: dict, board: Board, board_map: BoardMap) -> MovePlanner:
+    """MovePlanner з config, що читає board_map. board.score_track_mm порожній або без значення —
+    жетон рахунку не рухається; інакше рівно game.win_points + 1 точка (клітинки 0..win_points),
+    інша довжина — FatalError."""
     raw_track = cfg["board"].get("score_track_mm") or []
     cells = cfg["game"]["win_points"] + 1
     if raw_track and len(raw_track) != cells:
@@ -269,6 +301,11 @@ def create_move_planner(cfg: dict, board: Board) -> MovePlanner:
             f"board.score_track_mm: expected {cells} points (0..{cells - 1}), got {len(raw_track)}"
         )
     track = [BoardPoint(float(x), float(y)) for x, y in raw_track]
-    width, height = cfg["board"]["size_mm"]
-    size = (float(width), float(height))
-    return MovePlanner(board, size, track, cfg["board"]["piece_spacing_mm"])
+    return MovePlanner(
+        board,
+        board_map,
+        track,
+        create_finger_geometry(cfg),
+        cfg["robot"]["plan_margin_mm"],
+        cfg["vision"]["merge_mm"],
+    )

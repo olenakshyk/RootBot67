@@ -94,6 +94,11 @@ def rounded(points):
     return sorted((round(p.x, 3), round(p.y, 3)) for p in points)
 
 
+def all_points(by_faction):
+    """Точки всіх фігурок галявини з positions, усіх фракцій."""
+    return [pos.point for positions in by_faction.values() for pos in positions]
+
+
 def scan_and_detect(d, n_frames=1, target=None):
     """add_frames -> detect, як робить Orchestrator, коли покриття вистачає з першого разу."""
     d.add_frames([FRAME] * n_frames, target=target)
@@ -109,7 +114,7 @@ def test_counts_and_positions_by_clearing():
     ]
     obs, recheck = scan_and_detect(detector([view()], [boxes]))
     assert obs.pieces[C1][BOT].warriors == 2 and obs.pieces[C2][EYRIE].warriors == 1
-    assert len(obs.positions[C1][BOT]) == 2
+    assert [pos.kind for pos in obs.positions[C1][BOT]] == [PieceKind.WARRIOR, PieceKind.WARRIOR]
     assert recheck is None
 
 
@@ -223,13 +228,20 @@ def test_keep_sets_keep_clearing():
     assert obs.keep_clearing == C2
 
 
-def test_occupied_has_every_piece_on_the_clearing_with_the_keep():
+def test_keep_has_a_position_for_the_collision_map():
+    """Фортеця стоїть на галявині, тож пальці можуть у неї врізатися: її точка теж у positions."""
+    obs, _ = scan_and_detect(detector([view()], [[box_at(near(C2), kind=PieceKind.KEEP)]]))
+    assert [pos.kind for pos in obs.positions[C2][BOT]] == [PieceKind.KEEP]
+
+
+def test_positions_have_every_piece_on_the_clearing_with_the_keep():
     bot, enemy, keep = near(C2), near(C2, 20), near(C2, -20)
     boxes = [box_at(bot), box_at(enemy, EYRIE), box_at(keep, kind=PieceKind.KEEP)]
     obs, _ = scan_and_detect(detector([view()], [boxes]))
-    assert rounded(obs.occupied[C2]) == rounded([bot, enemy, keep])
-    assert rounded(obs.positions[C2][BOT]) == rounded([bot])
-    assert obs.occupied[C1] == []
+    assert rounded(all_points(obs.positions[C2])) == rounded([bot, enemy, keep])
+    assert {pos.kind for pos in obs.positions[C2][BOT]} == {PieceKind.WARRIOR, PieceKind.KEEP}
+    assert [pos.kind for pos in obs.positions[C2][EYRIE]] == [PieceKind.WARRIOR]
+    assert obs.positions[C1] == {}
 
 
 # --- refine ---
@@ -256,7 +268,7 @@ def test_refine_updates_only_fully_seen_clearings():
     assert recheck is None
 
 
-def test_refine_replaces_occupied_only_for_fully_seen_clearings():
+def test_refine_replaces_positions_only_for_fully_seen_clearings():
     d = detector([view(), view()], [[box_at(near(C1)), box_at(near(C2), EYRIE)]])
     obs, _ = scan_and_detect(d)
     # новий кадр бачить лише галявину 1, де кота вже немає, а стоїть чужа фігурка
@@ -265,9 +277,10 @@ def test_refine_replaces_occupied_only_for_fully_seen_clearings():
     d.board_detector.views = [view(w=int(c1.center.x + edge), h=int(c1.center.y + edge))]
     d.model.boxes = [[box_at(near(C1, 10), EYRIE)]]
     refined, _ = d.refine(obs, [FRAME])
-    assert rounded(refined.occupied[C1]) == rounded([near(C1, 10)])
-    assert rounded(refined.occupied[C2]) == rounded([near(C2)])  # не видно — лишилось як було
-    assert rounded(obs.occupied[C1]) == rounded([near(C1)])  # оригінал не змінено
+    assert rounded(all_points(refined.positions[C1])) == rounded([near(C1, 10)])
+    # не видно — лишилось як було
+    assert rounded(all_points(refined.positions[C2])) == rounded([near(C2)])
+    assert rounded(all_points(obs.positions[C1])) == rounded([near(C1)])  # оригінал не змінено
 
 
 def test_refine_clears_keep_when_its_clearing_is_seen_without_it():

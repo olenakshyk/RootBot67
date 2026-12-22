@@ -5,21 +5,38 @@ from pathlib import Path
 
 import pytest
 
+from rootbot.app.collisions.board_map import BoardMap
+from rootbot.app.collisions.gripper_fingers import FingerGeometry
+from rootbot.app.collisions.piece_on_map import PieceOnMap
 from rootbot.app.move_planner import MovePlanner
 from rootbot.app.operator_ui import OperatorServer, SignalRejected, WaitingFor
 from rootbot.app.orchestrator import Orchestrator
 from rootbot.common.errors import FatalError
-from rootbot.common.types import BoardPoint, ClearingId, Faction, OrderCard, PieceCounts, Suit
+from rootbot.common.types import (
+    BoardPoint,
+    ClearingId,
+    Faction,
+    OrderCard,
+    PieceCounts,
+    PieceKind,
+    Suit,
+)
 from rootbot.config import load_config
 from rootbot.game.actions import Move
 from rootbot.game.board import load_board
 from rootbot.game.state import BOT
 from rootbot.robot.manipulator import SUPPLY
-from rootbot.vision.observation import BoardObservation, RecheckReason, RecheckRequest
+from rootbot.vision.observation import (
+    BoardObservation,
+    PiecePosition,
+    RecheckReason,
+    RecheckRequest,
+)
 
 AUTUMN = Path(__file__).resolve().parents[2] / "config" / "maps" / "autumn.yaml"
 C = ClearingId
 EYRIE = Faction.EYRIE
+FINGERS = FingerGeometry(tip_width_mm=18, tip_thickness_mm=22, max_opening_mm=70)
 
 
 class Fakes:
@@ -78,13 +95,21 @@ def bot_positions(pieces):
     return {
         c: {
             BOT: [
-                BoardPoint(BOARD[c].center.x + BOT_SPACING_MM * i, BOARD[c].center.y)
+                PiecePosition(
+                    PieceKind.WARRIOR,
+                    BoardPoint(BOARD[c].center.x + BOT_SPACING_MM * i, BOARD[c].center.y),
+                )
                 for i in range(counts[BOT].warriors)
             ]
         }
         for c, counts in pieces.items()
         if BOT in counts
     }
+
+
+def bot_points(observation, c):
+    """Точки котів бота на галявині c з огляду."""
+    return [pos.point for pos in observation.positions[C(c)][BOT]]
 
 
 def obs(pieces, scores=None) -> BoardObservation:
@@ -105,12 +130,21 @@ def make(observations, **game):
     board = load_board(AUTUMN)
     fakes = Fakes(observations)
     server = OperatorServer(die_max=cfg["game"]["die_max"])
+    board_map = BoardMap(tuple(cfg["board"]["size_mm"]), cfg["vision"]["merge_mm"])
     o = Orchestrator(
         arm=fakes,
         scanner=fakes,
         detector=fakes,
         board=board,
-        planner=MovePlanner(board, tuple(cfg["board"]["size_mm"]), [], spacing_mm=30),
+        board_map=board_map,
+        planner=MovePlanner(
+            board,
+            board_map,
+            [],
+            FINGERS,
+            cfg["robot"]["plan_margin_mm"],
+            cfg["vision"]["merge_mm"],
+        ),
         manipulator=fakes,
         server=server,
         cfg=cfg,
@@ -163,7 +197,7 @@ def test_full_turn_order():
     tick_until(o, lambda: not o.ctx.in_turn)
 
     c1, c2 = center(o, 1), center(o, 2)
-    p0, p1 = AFTER_BATTLE.positions[C(1)][BOT][:2]
+    p0, p1 = bot_points(AFTER_BATTLE, 1)[:2]
     moves = [c for c in fakes.calls if c.startswith("move")]
     assert fakes.calls[:7] == [
         "scan",
@@ -219,7 +253,7 @@ def test_failed_step_retries_then_waits_for_human():
     fakes.moves_to_fail = 0
     server.your_turn()  # людина допомогла
     tick_until(o, lambda: not o.ctx.in_turn)
-    from_c1 = tuple(f"move {p} -> " for p in alone.positions[C(1)][BOT])
+    from_c1 = tuple(f"move {p} -> " for p in bot_points(alone, 1))
     moved = [c for c in fakes.calls if c.startswith(from_c1)]
     assert len(moved) == 2  # жодне переміщення не повторилось двічі
 
@@ -331,7 +365,7 @@ def test_move_onto_unscanned_clearing_scans_it_and_continues():
     tick_until(o, waiting(server, WaitingFor.YOUR_TURN))
     server.your_turn()
     tick_until(o, waiting(server, WaitingFor.ORDER_CARD))
-    assert C(2) not in o.planner.occupied
+    assert C(2) not in o.planner.bot_positions and not o.board_map.scanned(C(2))
     server.order_card(FOX_1)
     tick_until(o, waiting(server, WaitingFor.DICE))
     server.dice_rolled((3, 0))
@@ -369,22 +403,29 @@ def test_failed_arm_move_changes_nothing_until_retry_succeeds():
     o, fakes, server = make([alone])
     state = o.ctx.state
     state.update(pieces=alone.pieces, keep_clearing=None, scores={})
+    o.board_map.update(alone, [C(1), C(2)])
     o.planner.process(alone, [C(1), C(2)])
     o.ctx.arm_actions = [o.move_action(Move(C(1), C(2), 2))]
     tasks = list(o.ctx.arm_actions[0].tasks)
     before = {c: list(points) for c, points in o.planner.bot_positions.items()}
+    map_before = list(o.board_map.map2d.pieces)
     fakes.moves_to_fail = 1
     with pytest.raises(RuntimeError):
         o.run_arm_actions()
     assert o.planner.bot_positions == before
+    assert o.board_map.map2d.pieces == map_before
     assert o.planner.goals == tasks
     assert state.counts(C(1), BOT).warriors == 5 and state.counts(C(2), BOT).warriors == 0
 
     o.run_arm_actions()
     o.run_arm_actions()
     assert o.planner.goals == [] and o.ctx.arm_actions == []
-    assert o.planner.bot_positions[C(1)] == alone.positions[C(1)][BOT][2:]
+    assert o.planner.bot_positions[C(1)] == bot_points(alone, 1)[2:]
     assert o.planner.bot_positions[C(2)] == [task.target for task in tasks]
+    assert o.board_map.pieces_on(C(2)) == [
+        PieceOnMap(PieceKind.WARRIOR, task.target, None) for task in tasks
+    ]
+    assert len(o.board_map.pieces_on(C(1))) == 3
     assert state.counts(C(1), BOT).warriors == 3 and state.counts(C(2), BOT).warriors == 2
 
 
