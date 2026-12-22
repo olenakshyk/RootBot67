@@ -159,7 +159,7 @@ class Detector:
 
     def refine(self, observation: BoardObservation, frames: list[ScanFrame]) -> Result:
         """Уточнити спостереження новими кадрами: оновлюються галявини, які на них видно цілком;
-        поза дошки зводиться заново з усіх кадрів огляду."""
+        поза дошки зводиться заново з усіх кадрів огляду; не звелася — лишається попередня."""
         if not self._detected:
             raise RuntimeError("Detector.refine() before detect()")
         copy = replace(
@@ -171,7 +171,7 @@ class Detector:
         views = self._find_boards(frames)
         self._views += views
         copy, recheck = self._observe(copy, views)
-        copy.board_pose = self._board_pose()
+        copy.board_pose = self._board_pose() or observation.board_pose
         return copy, recheck
 
     # --- цілі огляду ---
