@@ -10,7 +10,9 @@ python -m rootbot.app.main
 3. передає їх Orchestrator і запускає його;
 4. помилки створення: TemporaryError -> повтор (startup.retries),
    FatalError -> зупинка з повідомленням;
-5. при будь-якому завершенні (кінець, помилка, Ctrl+C) рука йде в home, а гріппер
+5. завершення (docs/hardware-and-safety.md -> Безпечне завершення): кінець гри - рука
+   вгору й у home; Ctrl+C чи помилка - рука зупиняється на місці (stop) і нікуди не їде,
+   далі її відводить людина (freedrive / Studio). Гріппер при будь-якому завершенні
    відкривається (відпускає фігурку, якщо тримав) і від'єднується.
 
 Аргумент: --config <config>
@@ -35,7 +37,7 @@ from rootbot.app.orchestrator import Orchestrator
 from rootbot.common.errors import FatalError, TemporaryError
 from rootbot.config import ROOT, load_config
 from rootbot.game.board import create_board
-from rootbot.robot.arm import Arm, create_arm
+from rootbot.robot.arm import create_arm
 from rootbot.robot.gripper import Gripper, create_gripper
 from rootbot.robot.manipulator import create_manipulator
 from rootbot.robot.scan import create_scanner
@@ -90,6 +92,7 @@ def main(argv: list[str] | None = None) -> int:
     log.info(f"start, log: {log_file}")
 
     arm = camera = gripper = server = None
+    finished = False  # гра дійшла до кінця: лише тоді рука їде в home
     try:
         camera = create_with_retry("camera", lambda: create_camera(cfg), cfg)
         arm = create_with_retry("arm", lambda: create_arm(cfg), cfg)
@@ -120,6 +123,7 @@ def main(argv: list[str] | None = None) -> int:
             server=server,
             cfg=cfg,
         ).run()
+        finished = True
         return 0
     except FatalError as e:
         log.error(f"===ERROR===\n{e}")
@@ -128,10 +132,11 @@ def main(argv: list[str] | None = None) -> int:
         log.info("===KeyboardInterrupt(Ctrl+C)===")
         return 130
     finally:
-        if arm is not None:
-            home_or_report(arm, server)
+        # Ctrl+C чи помилка: рука стає на місці, гріппер не чіпаємо (інакше фігурка впаде там,
+        # де рука стала), лише від'єднуємо; відкриваємо його лише після home
+        at_home = arm is not None and arm_or_report(arm.home if finished else arm.stop, server)
         if gripper is not None:
-            release_or_report(gripper, server)
+            release_or_report(gripper, server, open_first=finished and at_home)
         log.info("===END===")
 
 
@@ -142,22 +147,27 @@ def create_connected_gripper(cfg: dict) -> Gripper:
     return gripper
 
 
-def home_or_report(arm: Arm, server: OperatorServer | None) -> None:
-    """Рука в home наприкінці; збій руки лише в лозі й у статусі, код виходу не змінюється."""
+def arm_or_report(action: Callable[[], None], server: OperatorServer | None) -> bool:
+    """Остання дія руки (arm.home або arm.stop); збій руки лише в лозі й у статусі, код виходу
+    не змінюється. True, якщо дія вдалась."""
+    name = action.__name__
     try:
-        arm.home()
+        action()
     except Exception as e:
-        log.exception("arm home failed")
+        log.exception(f"arm {name} failed")
         if server is not None:
-            server.set_status(error=f"arm home failed: {e}")
+            server.set_status(error=f"arm {name} failed: {e}")
+        return False
+    return True
 
 
-def release_or_report(gripper: Gripper, server: OperatorServer | None) -> None:
-    """Гріппер наприкінці відкривається й від'єднується; кожен збій лише в лозі й у статусі."""
-    steps = (
-        ("gripper open", lambda: gripper.set_position(GRIPPER_OPEN)),
-        ("gripper disconnect", gripper.disconnect),
-    )
+def release_or_report(
+    gripper: Gripper, server: OperatorServer | None, open_first: bool = True
+) -> None:
+    """Гріппер наприкінці від'єднується; відкривається перед цим лише при open_first (рука вже
+    в home). Кожен збій лише в лозі й у статусі."""
+    steps = (("gripper open", lambda: gripper.set_position(GRIPPER_OPEN)),) if open_first else ()
+    steps += (("gripper disconnect", gripper.disconnect),)
     for what, step in steps:
         try:
             step()

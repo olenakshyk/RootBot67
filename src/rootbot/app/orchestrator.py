@@ -40,7 +40,7 @@ from rootbot.app.operator_ui import (
     YourTurn,
 )
 from rootbot.common.errors import FatalError, TemporaryError
-from rootbot.common.types import ClearingId, Faction, OrderCard
+from rootbot.common.types import ClearingId, Faction, OrderCard, Pose
 from rootbot.game import marquise_bot as bot
 from rootbot.game.actions import Battle, BattleResult, Move, Recruit
 from rootbot.game.board import Board
@@ -92,6 +92,9 @@ class TurnContext:
     removals: list[str] = field(default_factory=list)
     restart_day: bool = False  # карта без вартості крафту (recruits -> None): День ще раз
     error: str | None = None
+    # поза дошки в системі основи з останнього огляду (BoardObservation.board_pose); None — той
+    # огляд її не оцінив, і рука фігурки не переносить (дошку могли зсунути)
+    board_in_base: Pose | None = None
 
 
 class Orchestrator:
@@ -217,13 +220,17 @@ class Orchestrator:
         2. розпізнати (detect); огляд, що не покрив жодної галявини (з request.clearings, якщо
            задано), — знову з кроку 1 для всієї цілі, а після ліміту — TemporaryError;
         3. уточнювати, поки детектору є що переглянути (refine).
+        Без кадрів (Scanner нічим не може допомогти) той самий запит не повторюється.
         Повертає найкраще, що є."""
         rechecks = 0
         while True:
             missing = self.detector.add_frames(self.scanner.scan(request), target=target)
             while missing and rechecks < self.max_rechecks:
                 rechecks += 1
-                missing = self.detector.add_frames(self.scanner.scan(missing))
+                frames = self.scanner.scan(missing)
+                if not frames:
+                    break
+                missing = self.detector.add_frames(frames)
             obs, recheck = self.detector.detect()
             if self._covers_any_clearing(obs, request):
                 break
@@ -233,9 +240,13 @@ class Orchestrator:
             log.warning(f"{self._nothing_seen(request)}: scanning again")
         while recheck and rechecks < self.max_rechecks:
             rechecks += 1
-            obs, recheck = self.detector.refine(obs, self.scanner.scan(recheck))
+            frames = self.scanner.scan(recheck)
+            if not frames:
+                break
+            obs, recheck = self.detector.refine(obs, frames)
         if recheck:
             log.warning(f"still unsure after {rechecks} rechecks: {recheck}")
+        self.ctx.board_in_base = obs.board_pose
         return obs
 
     @staticmethod
@@ -332,7 +343,7 @@ class Orchestrator:
             action = self.ctx.arm_actions[0]
             while action.tasks:
                 task = action.tasks[0]
-                self.manipulator.move(task)
+                self.manipulator.move(task, self.ctx.board_in_base)
                 self.planner.done(task)
                 action.tasks.pop(0)
             action.apply()
@@ -340,13 +351,15 @@ class Orchestrator:
             if self.ctx.game_over:
                 raise GameOver()
 
-    def home_or_report(self) -> None:
-        """Рука в home; збій руки програму не зупиняє: він у лозі й у статусі (error)."""
+    def arm_or_report(self, action: Callable[[], None]) -> None:
+        """arm.home (кінець гри) або arm.lift (чекаємо людину: у home не їхати, поки людина
+        поруч); збій руки програму не зупиняє: він у лозі й у статусі (error)."""
+        name = action.__name__
         try:
-            self.arm.home()
+            action()
         except Exception as e:
-            log.exception("arm home failed")
-            failure = f"arm home failed: {e}"
+            log.exception(f"arm {name} failed")
+            failure = f"arm {name} failed: {e}"
             self.ctx.error = failure if self.ctx.error is None else f"{self.ctx.error}; {failure}"
             self.status(error=self.ctx.error)
 
@@ -644,8 +657,8 @@ class Evening(Step):
 
 
 class FinishTurn(Step):
-    """Рука в home; лише після успіху хід завершено. Невдача — повтор, потім людина, а не новий
-    хід."""
+    """Рука в home (спершу вгору, Arm.home); лише після успіху хід завершено. Невдача - повтор,
+    потім людина (рука лише вгору), а не новий хід."""
 
     def step(self) -> Status:
         self.o.arm.home()
@@ -657,11 +670,12 @@ class FinishTurn(Step):
 
 class AbortTurn(Step):
     """Хід дав FAILURE: хтось набрав game.win_points ПО (люди — NobodyWon, бот — GameOver, щойно
-    його ПО додано) або впав крок без повтору (StartTurn, WaitOrderCard). Рука в home (збій
-    руки — лише в лозі й статусі), незавершені дії забуто, хід завершено."""
+    його ПО додано) або впав крок без повтору (StartTurn, WaitOrderCard). Кінець гри - рука в
+    home, збій кроку - рука лише вгору й чекає людину (збій руки - лише в лозі й статусі);
+    незавершені дії забуто, хід завершено."""
 
     def step(self) -> Status:
-        self.o.home_or_report()
+        self.o.arm_or_report(self.o.arm.home if self.o.ctx.game_over else self.o.arm.lift)
         self.o.drop_arm_actions()
         self.o.ctx.in_turn = self.o.ctx.turn_requested = False
         if not self.o.ctx.game_over:
@@ -688,7 +702,8 @@ class RepeatDay(py_trees.decorators.Decorator):
 
 
 class RetryOrAskHuman(py_trees.decorators.Decorator):
-    """Невдалий крок: ще step_retries спроб, потім рука в home і чекати «Хід бота» від людини."""
+    """Невдалий крок: ще step_retries спроб, потім рука лише вгору (у home не їде, поки людина
+    поруч) і чекати «Хід бота» від людини."""
 
     def __init__(self, o: Orchestrator, child: Step) -> None:
         super().__init__(name=f"retry ×{o.step_retries}, then ask human", child=child)
@@ -715,7 +730,7 @@ class RetryOrAskHuman(py_trees.decorators.Decorator):
             log.warning(f"{self.decorated.name}: 🟡 retry {self.failures}/{self.o.step_retries}")
             return Status.RUNNING
         log.error(f"{self.decorated.name}: 🔴 needs help, waiting for «bot turn» to continue")
-        self.o.home_or_report()
+        self.o.arm_or_report(self.o.arm.lift)
         self.o.ctx.resume, self.waiting = False, True
         self.o.wait_for(
             WaitingFor.YOUR_TURN, f"needs help: {self.decorated.name}", error=self.o.ctx.error

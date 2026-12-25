@@ -156,3 +156,33 @@ def test_somatic_driver_missing_dependency_propagates(monkeypatch):
     with pytest.raises(ModuleNotFoundError) as info:
         g.create_gripper({"robot": {"gripper": "somatic", "ip": "192.168.1.200"}})
     assert info.value.name == "some_driver_dependency"
+
+
+def _connected_ufactory(min_step: float) -> g.UFactoryGripper:
+    gr = g.UFactoryGripper(
+        "192.168.1.200", max_pulse=850, speed_rpm=1500, timeout_s=7, min_step=min_step
+    )
+    gr.connect()
+    return gr
+
+
+def test_ufactory_too_small_step_raises_not_silent(fake_sdk):
+    gr = _connected_ufactory(0.07)  # фейк стоїть на 425 / 850 = 0.5
+    with pytest.raises(g.GripperStepTooSmall, match="minimal step 0.07"):
+        gr.set_position(0.55)
+    moves = [c for c in fake_sdk.instances[0].calls if c[0] == "set_gripper_position"]
+    assert moves == []
+
+
+def test_ufactory_step_above_min_moves_and_same_position_is_fine(fake_sdk):
+    gr = _connected_ufactory(0.07)
+    assert gr.set_position(0.5) == 0.5  # уже там: нічого не робить і не кидає
+    assert gr.set_position(0.6) == 0.6
+    moves = [c for c in fake_sdk.instances[0].calls if c[0] == "set_gripper_position"]
+    assert [c[1][0] for c in moves] == [510]
+
+
+def test_create_ufactory_takes_min_step_from_config(fake_sdk):
+    hw = {**UFACTORY_HW, "min_step": 0.07}
+    cfg = {"robot": {**UFACTORY_CFG["robot"], "ufactory_gripper": hw}}
+    assert g.create_gripper(cfg)._min_step == 0.07

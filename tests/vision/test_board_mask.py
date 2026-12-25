@@ -11,7 +11,8 @@ BOARD_MM = (570.0, 440.0)  # board.size_mm
 
 def view(x0=0.0, w=600, h=600):
     to_board = np.array([[1.0, 0, x0], [0, 1.0, 0], [0, 0, 1.0]])
-    return BoardHomography(to_board, (w, h), BOARD_MM)
+    no_points = np.empty((0, 2), np.float32)
+    return BoardHomography(to_board, (w, h), BOARD_MM, no_points, no_points, 1.0)
 
 
 def test_whole_board_coverage():
@@ -33,6 +34,15 @@ def test_circle_and_union():
     both = a | b
     assert both.area() == a.area() + b.area()
     assert abs(both.coverage([view(w=200)]) - 0.5) < 0.05  # видно лише перше коло
+
+
+def test_polygon_even_past_the_board_edge():
+    board = BoardMask.whole(BOARD_MM, 2)
+    half = board.polygon(
+        [BoardPoint(-50, -50), BoardPoint(285, -50), BoardPoint(285, 500), BoardPoint(-50, 500)]
+    )
+    assert abs(half.area() / board.area() - 0.5) < 0.01
+    assert half.area() == board.visible_on([view(w=285)]).area()
 
 
 def test_uncovered_part_and_its_centers():

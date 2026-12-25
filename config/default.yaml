@@ -11,13 +11,35 @@ robot:
   speed_mm_s: 100            # TCP speed during play
   debug_speed_mm_s: 50       # TCP speed when testing new motion code
   acc_mm_s2: 500
+  joint_speed_deg_s: 20      # joint motions (taught poses: scan, home)
+  debug_joint_speed_deg_s: 10  # scripts/check_arm.py and first runs of new motion code
+  joint_acc_deg_s2: 200
+  home_joints_deg: null      # 7 joint angles (deg) of the home pose; null = arm.home() stays in place - TBD
+  # Safe stop (docs/hardware-and-safety.md): Ctrl+C / fatal error - stop in place;
+  # failed step - lift only; end of turn / game - lift, then home slowly
+  lift_mm: 50                # straight up (base Z) from the current pose, capped at workspace_mm.z
+  lift_speed_mm_s: 30
+  home_speed_deg_s: 10       # joint speed on the way home, after the lift
   home_pose_mm: [300, 0, 300, 180, 0, 0]   # x, y, z, roll, pitch, yaw (deg) - TBD
-  # Heights relative to table surface (table_z comes from calibration)
+  jog_points_file: config/calibration/jog_points.yaml  # points saved in scripts/jog_phone.py (Save)
+  # Heights of the fingertips above the board plane (from the board pose of each scan), robot/manipulator.py
   heights_mm:
     safe: 80
-    approach: 20
+    approach: 20             # from here down slowly (grasp.descend_speed_mm_s)
     grasp: 8                 # TBD: depends on piece height and gripper
     release: 2
+  tool_length_mm: 0          # fingertips below the TCP (0: the TCP offset in xArm Studio is at the fingertips) - TBD
+  grasp:                     # robot/manipulator.py
+    open_position: 1.0
+    # close only this far, not to 0.0: a full close squeezes the piece out (03.12);
+    # a bit less than where the fingers touch the piece (measure with the slider in jog_phone.py)
+    close_position:
+      warrior: 0.15
+    empty_below: 0.03        # closed this close to close_position -> nothing in the gripper
+    descend_speed_mm_s: 20
+  # Floor: the tool (TCP z) never goes below this, in any motion; the board must never be scratched.
+  # Set in config/local.yaml after calibration: TCP z with the fingertips on the board + margin.
+  floor_z_mm: null
   # Software workspace limits in robot base frame (second layer after xArm Studio safety boundary)
   workspace_mm:
     x: [100, 700]
@@ -25,19 +47,42 @@ robot:
     z: [-20, 400]
 
 camera:
-  source: realsense          # realsense | folder
+  source: realsense          # realsense | pipewire (same RealSense via PipeWire, Linux, works on USB 2) | folder
   folder: data/samples       # where to read frames from if source: folder
-  index: 0
   resolution: [1920, 1080]
-  intrinsics_file: config/calibration/camera.yaml
-  # Scan poses (x, y, z, roll, pitch, yaw; mm, deg; robot base frame) from which the whole board is seen - TBD
-  scan_poses: []
+  fps: 30
+  serial: null               # RealSense serial number, if several cameras are connected
+  exposure: null             # manual color exposure in RealSense units (null = auto); print with scripts/check_camera.py
+  white_balance: null        # manual white balance, K (null = auto)
+  warmup_frames: 30          # frames dropped after start while auto exposure settles
+  flush_frames: 3            # frames dropped before each capture (may be from before the arm stopped)
+  timeout_ms: 5000           # no frame this long -> error
+  intrinsics_file: config/calibration/camera.yaml   # camera_matrix, dist_coeffs, image_size_px
+  mount_file: config/calibration/camera_mount.yaml  # camera_in_arm: camera in the flange frame (ADR 0008)
+  pipewire:                  # source: pipewire (GStreamer pipewiresrc); no exposure / white balance control
+    node: null               # PipeWire node name (pw-cli info <id>); null = find it (it depends on the USB port)
+    match: RealSense         # automatic search: video source whose description contains this ...
+    format: YUY2             # ... and which gives this format (RealSense color; depth / IR give others)
+    fps: 8                   # 1920x1080 color is at most 8 fps over USB 2 (1280x720: 15)
+  # Scan pose library (joints + what is seen from each), written by scripts/explore_scan_poses.py, not committed;
+  # the first pose starts every scan. No file -> the arm does not move, one frame from where it stands
+  scan_poses_file: config/calibration/scan_poses.yaml
   max_rechecks: 4            # how many times the detector may ask to look again before it must answer
+  settle_s: 0.5              # pause after the arm stops, before a frame (vibrations)
+  # Joint motions do not keep the camera height: only small steps go straight from pose to pose
+  direct_step_deg: 20        # every joint turns at most this -> straight; otherwise via the start pose
+  max_joint_step_deg: 60     # library poses are at most this from the start pose; an arm farther away does not move by itself
+  explore:                   # scripts/explore_scan_poses.py: candidates around the start pose (no calibration),
+                             # inside robot.workspace_mm and within camera.max_joint_step_deg of the start
+    shift_mm: 80             # start shifted by +-this in x and y (robot base frame) ...
+    lift_mm: 100             # ... lifted by this (sees more of the board) ...
+    tilt_deg: 12             # ... tilted by +-this in roll and pitch (another view angle)
+    keep: 7                  # how many poses to keep (in camera.scan_poses_file)
 
 board:
   map_file: config/maps/autumn.yaml
   # No markers: keypoints of each frame are matched against a top-down reference image of the
-  # empty board (made once by scripts/make_board_reference.py, not committed).
+  # empty board (made once by scripts/make_board_reference.py, committed).
   reference_image: data/reference/board_autumn.png
   # Outer board size in mm [long side, short side], measured once. Origin: top-left board corner
   # with the ROOT logo top-right; X along the long side, Y down (towards the score track).
@@ -53,7 +98,6 @@ board:
   piece_spacing_mm: 30       # min distance between piece centers when placing (piece + gripper fingers) - TBD
   max_shift_mm: 3            # board pose changed more than this since the last scan -> tell the operator
   warp_px_per_mm: 2
-  board_to_robot_file: config/calibration/board_to_robot.yaml
 
 vision:
   piece_model:               # vision/piece_detector_model.py; created once at startup
@@ -80,10 +124,11 @@ vision:
   clearing_margin: 0.04      # a clearing as a scan target: its circle widened by this share of the radius
   mask_mm_per_px: 2          # resolution of the board masks for coverage
   merge_mm: 15               # the same piece on several frames: base points closer than this are one piece
-
-supply:
-  # Slots of the bot's warrior tray, board frame (mm) - TBD after tray is printed
-  slots_mm: []
+  finger_zone: [0.50, 0.76, 0.70, 1.0]  # frame shares x0, x1, y0, y1 where the gripper fingers are: boxes centered there are dropped
+  board_pose:                # vision/board_pose.py: where the board is in the robot base frame, every scan
+    # no camera.intrinsics_file or camera.mount_file -> the board pose is unknown
+    max_reprojection_px: 3   # found pose misses the frame points by more on average -> frame skipped
+    max_spread_mm: 5         # a frame whose board corners are farther than this from the median is dropped
 
 game:
   dice: manual               # manual: the operator enters each roll in the app | automated: the robot throws real dice (planned)

@@ -7,14 +7,22 @@ import pytest
 
 from rootbot.app.move_planner import MovePlanner
 from rootbot.app.operator_ui import OperatorServer, SignalRejected, WaitingFor
-from rootbot.app.orchestrator import Orchestrator
+from rootbot.app.orchestrator import AbortTurn, ArmAction, Orchestrator
 from rootbot.common.errors import FatalError
-from rootbot.common.types import BoardPoint, ClearingId, Faction, OrderCard, PieceCounts, Suit
+from rootbot.common.types import (
+    BoardPoint,
+    ClearingId,
+    Faction,
+    OrderCard,
+    PieceCounts,
+    Pose,
+    Suit,
+)
 from rootbot.config import load_config
 from rootbot.game.actions import Move
 from rootbot.game.board import load_board
 from rootbot.game.state import BOT
-from rootbot.robot.manipulator import SUPPLY
+from rootbot.robot.manipulator import SUPPLY, PieceMoveTask
 from rootbot.vision.observation import BoardObservation, RecheckReason, RecheckRequest
 
 AUTUMN = Path(__file__).resolve().parents[2] / "config" / "maps" / "autumn.yaml"
@@ -28,19 +36,31 @@ class Fakes:
         self.observations = observations
         self.missing: list = []  # що add_frames по черзі каже «ще не видно»; порожньо — видно все
         self.moves_to_fail = 0
+        self.board_poses: list = []  # поза дошки, з якою кликали кожен move
+        self.helpless = False  # Scanner не має чим допомогти: на перегляди кадрів немає
         self.homes_to_fail = 0
+        self.lifts_to_fail = 0
 
-    # Arm
+    # Arm (home тут без lift: що home спершу піднімає руку - справа самої руки, test_arm.py)
     def home(self) -> None:
         if self.homes_to_fail:
             self.homes_to_fail -= 1
             raise RuntimeError("arm stuck")
         self.calls.append("home")
 
+    def lift(self) -> None:
+        if self.lifts_to_fail:
+            self.lifts_to_fail -= 1
+            raise RuntimeError("arm stuck")
+        self.calls.append("lift")
+
+    def stop(self) -> None:
+        self.calls.append("stop")
+
     # Scanner
     def scan(self, request=None):
         self.calls.append("scan" if request is None else f"scan {request.clearings}")
-        return ["frame"]
+        return [] if self.helpless and request is not None else ["frame"]
 
     # Detector
     def _next(self):
@@ -63,7 +83,8 @@ class Fakes:
         return self._next()
 
     # Manipulator
-    def move(self, task) -> None:
+    def move(self, task, board_in_base) -> None:
+        self.board_poses.append(board_in_base)
         if self.moves_to_fail:
             self.moves_to_fail -= 1
             raise RuntimeError("gripper missed")
@@ -182,6 +203,20 @@ def test_full_turn_order():
     state = o.ctx.state
     assert state.counts(C(1), BOT).warriors == 4 and state.counts(C(2), BOT).warriors == 2
     assert not o.ctx.in_turn
+
+
+def test_arm_moves_get_the_board_pose_of_the_last_scan():
+    pose = Pose.from_xyz_rpy(400, 0, 20, 180, 0, 90)
+    o, fakes, _ = make([replace(obs({}), board_pose=pose), obs({})])
+    task = PieceMoveTask(BoardPoint(10, 20), BoardPoint(30, 40))
+    o.planner.done = lambda task: None  # цілі MovePlanner тут не потрібні
+    o.observe_board()
+    o.ctx.arm_actions = [ArmAction([task], lambda: None)]
+    o.run_arm_actions()
+    o.observe_board()  # цей огляд позу не оцінив: стару не беремо, дошку могли зсунути
+    o.ctx.arm_actions = [ArmAction([task], lambda: None)]
+    o.run_arm_actions()
+    assert fakes.board_poses == [pose, None]
 
 
 def test_day_restarts_on_card_without_craft_cost():
@@ -483,7 +518,8 @@ def test_failed_home_at_turn_end_waits_for_human_without_new_turn():
 
     status = server.current_state()
     assert status.waiting_for == WaitingFor.YOUR_TURN
-    assert "arm home failed" in status.error
+    assert status.error == "FinishTurn: arm stuck"
+    assert fakes.calls[-1] == "lift"  # чекаємо людину: лише вгору, у home більше не пробує
     assert o.ctx.in_turn and fakes.calls.count("scan") == 1
     assert o.ctx.state.scores[BOT] == score
 
@@ -494,6 +530,54 @@ def test_failed_home_at_turn_end_waits_for_human_without_new_turn():
         o.tree.tick()
     assert fakes.calls.count("scan") == 1
     assert o.ctx.state.scores[BOT] == score
+
+
+def test_failed_step_only_lifts_the_arm_and_waits_for_human():
+    alone = obs({C(1): {BOT: PieceCounts(warriors=5)}})
+    o, fakes, server = make([alone])
+    fakes.moves_to_fail = 100
+    tick_until(o, waiting(server, WaitingFor.YOUR_TURN))
+    server.your_turn()
+    tick_until(o, waiting(server, WaitingFor.ORDER_CARD))
+    server.order_card(FOX_1)
+    tick_until(o, lambda: server.current_state().step.startswith("needs help"))
+    for _ in range(5):
+        o.tree.tick()
+
+    assert fakes.calls[-1] == "lift" and fakes.calls.count("lift") == 1
+    assert "home" not in fakes.calls and "stop" not in fakes.calls
+
+    fakes.moves_to_fail = 0
+    server.your_turn()
+    tick_until(o, lambda: not o.ctx.in_turn)
+    assert fakes.calls[-1] == "home"  # кінець ходу: у home лише тепер
+
+
+def test_failed_lift_when_asking_human_is_reported():
+    alone = obs({C(1): {BOT: PieceCounts(warriors=5)}})
+    o, fakes, server = make([alone])
+    fakes.moves_to_fail = 100
+    fakes.lifts_to_fail = 1
+    tick_until(o, waiting(server, WaitingFor.YOUR_TURN))
+    server.your_turn()
+    tick_until(o, waiting(server, WaitingFor.ORDER_CARD))
+    server.order_card(FOX_1)
+    tick_until(o, lambda: server.current_state().step.startswith("needs help"))
+
+    status = server.current_state()
+    assert status.waiting_for == WaitingFor.YOUR_TURN
+    assert "arm lift failed: arm stuck" in status.error
+    assert "home" not in fakes.calls
+
+
+def test_aborted_turn_without_game_over_only_lifts_the_arm():
+    o, fakes, server = make([BEFORE_BATTLE])
+    o.ctx.in_turn, o.ctx.error = True, "no order card"
+    AbortTurn(o).step()
+
+    assert fakes.calls == ["lift"]
+    assert not o.ctx.in_turn
+    assert server.current_state().step == "turn aborted"
 
 
 def test_failed_home_in_abort_turn_is_reported():
@@ -591,6 +675,14 @@ def test_detector_refines_until_sure():
     o, fakes, server = make([(BEFORE_BATTLE, unsure), (AFTER_BATTLE, unsure), (AFTER_BATTLE, None)])
     assert o.observe_board() is AFTER_BATTLE
     assert fakes.calls == ["scan", "add", "detect", "scan [5]", "refine", "scan [5]", "refine"]
+
+
+def test_no_frames_no_repeated_request():
+    o, fakes, server = make([(BEFORE_BATTLE, RecheckRequest([C(5)], [RecheckReason.DISAGREE]))])
+    fakes.missing = [RecheckRequest([C(5)], [RecheckReason.NOT_VISIBLE])] * 2
+    fakes.helpless = True
+    assert o.observe_board() is BEFORE_BATTLE
+    assert fakes.calls == ["scan", "add", "scan [5]", "detect", "scan [5]"]
 
 
 def test_rechecks_share_one_limit():
