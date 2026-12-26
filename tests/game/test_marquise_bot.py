@@ -2,21 +2,19 @@ from pathlib import Path
 
 import pytest
 
-from rootbot.common.types import ClearingId, Faction, OrderCard, PieceCounts, Suit
+from rootbot.common.types import BonusReason, ClearingId, Faction, OrderCard, PieceCounts, Suit
 from rootbot.game.actions import Battle, BattleResult, Move, Recruit, Score
 from rootbot.game.board import load_board
 from rootbot.game.marquise_bot import (
     battle_score,
     battles,
     birdsong,
-    brutal_tactics,
-    card_given,
+    bonus_score,
     evening,
     moves,
     order_clearings,
     recruits,
     resolve_battle,
-    stand_and_deliver,
 )
 from rootbot.game.state import BOT, GameState
 
@@ -482,15 +480,16 @@ def test_evening_rejects_impossible_schedule(left):
         evening(left, schedule_size=5)
 
 
-def test_card_given_scores_for_bot():
-    assert card_given(points=1) == Score(1, "poor manual dexterity: card given to bot")
-
-
-def test_brutal_tactics_scores_for_bot():
-    assert brutal_tactics(points=1) == Score(1, "brutal tactics: extra hit against the bot")
-
-
-def test_stand_and_deliver_scores_for_bot():
-    assert stand_and_deliver(points=1) == Score(
-        1, "stand and deliver: card taken from the deck instead of the bot"
-    )
+@pytest.mark.parametrize(
+    ("reason", "text"),
+    [
+        (BonusReason.CARD_GIVEN, "poor manual dexterity: card given to bot"),
+        (BonusReason.BRUTAL_TACTICS, "brutal tactics: extra hit against the bot"),
+        (
+            BonusReason.STAND_AND_DELIVER,
+            "stand and deliver: card taken from the deck instead of the bot",
+        ),
+    ],
+)
+def test_bonus_score_for_bot(reason, text):
+    assert bonus_score(reason, points=2) == Score(2, text)

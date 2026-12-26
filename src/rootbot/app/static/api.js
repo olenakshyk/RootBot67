@@ -1,9 +1,10 @@
-// Зв'язок із ботом: опитування GET /state і сигнали POST /signals/... .
+// Зв'язок із ботом: опитування GET /state, довідники GET /meta і сигнали POST /signals/... .
 // Шляхи: docs/requirements/operator-server.md -> HTTP API.
 
 import { useEffect, useState } from "preact/hooks";
 
-const POLL_MS = 1000; // як часто питати стан бота
+const POLL_MS = 1000; // як часто питати стан бота (лише поки вкладку видно)
+const META_RETRY_MS = 2000; // довідники не прийшли (немає зв'язку): спробувати знову
 
 export async function signal(name, body) {
   let r;
@@ -50,13 +51,46 @@ export function useBotState() {
         if (alive) setOffline(true);
       }
     };
+    // прихована вкладка чи заблокований телефон: не питати; повернулись — одразу свіжий стан
+    const tick = () => document.hidden || poll();
+    const onVisible = () => document.hidden || poll();
     poll();
-    const id = setInterval(poll, POLL_MS);
+    const id = setInterval(tick, POLL_MS);
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       alive = false;
       clearInterval(id);
+      document.removeEventListener("visibilitychange", onVisible);
     };
   }, []);
 
   return { state, offline };
+}
+
+// Довідники бота (масті, символи вартості крафту, фракції, кубик): раз за сесію.
+// null, поки не прийшли.
+export function useMeta() {
+  const [meta, setMeta] = useState(null);
+
+  useEffect(() => {
+    let alive = true;
+    let timer = 0;
+    const load = async () => {
+      try {
+        const r = await fetch("meta");
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        const next = await r.json();
+        if (alive) setMeta(next);
+      } catch {
+        if (alive) timer = setTimeout(load, META_RETRY_MS);
+      }
+    };
+    load();
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, []);
+
+  return meta;
 }

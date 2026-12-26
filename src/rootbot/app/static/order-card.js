@@ -1,61 +1,21 @@
 // Карта наказу (waiting_for = "order_card", AUT-1): масть і вартість крафту.
-// Підказка «що зробить бот» повторює правила Дня з docs/game-rules.md (2.3); вирішує все одно бот.
+// Які масті й символи бувають, береться з бота (GET /meta); тут лише назви, кольори й значки.
+// Чи є в колоді карта з такою вартістю крафту, перевіряє бот: інакше він відповідає помилкою.
 
 import { useRef, useState } from "preact/hooks";
 import { html, Icon, SendButton } from "./ui.js";
 
-const SUITS = {
+const SUIT_LOOK = {
   fox: { name: "Fox", color: "var(--fox)" },
   rabbit: { name: "Rabbit", color: "var(--rabbit)" },
   mouse: { name: "Mouse", color: "var(--mouse)" },
   bird: { name: "Bird", color: "var(--bird)" },
+  any: { name: "Any", color: "var(--any)" },
 };
-const COST = ["fox", "rabbit", "mouse", "any"]; // CRAFT_SUITS
-const MAX_COST = 4; // найбільша вартість крафту в колоді: 4 × «?»
-
-const colorOf = (k) => (k === "any" ? "var(--any)" : SUITS[k].color);
-const costName = (k) => (k === "any" ? "any" : k);
-
-// Набір за вартістю крафту; warn — такої вартості в колоді немає.
-// Без вартості крафту День починається заново з наступною картою, а якщо карт не лишилося — Вечір
-// (cardsLeft — скільки карт Розкладу ще не відкрито, разом із цією; null — невідомо).
-function recruitText(cost, cardsLeft) {
-  if (cost.length === 0) {
-    const after = cardsLeft === null ? null : cardsLeft - 1;
-    if (after === 0)
-      return { text: "No crafting cost and no cards left in the Schedule: the bot recruits nothing and moves on to Evening." };
-    const next = after === null ? "" : ` (${after} ${after === 1 ? "card" : "cards"} left)`;
-    return { text: `No crafting cost: the bot recruits nothing, then starts Daylight again with the next card${next}.` };
-  }
-  const kinds = new Set(cost);
-  if (cost.length === 4 && kinds.size === 1 && kinds.has("any"))
-    return { text: "Recruit: 4 warriors in the Keep clearing." };
-  if (kinds.size === 1 && !kinds.has("any") && cost.length <= 3) {
-    const n = cost.length;
-    return { text: `Recruit: ${n} ${n === 1 ? "warrior" : "warriors"} in each ${cost[0]} clearing the bot rules.` };
-  }
-  if (cost.length === 3 && kinds.size === 3 && !kinds.has("any"))
-    return { text: "Recruit: 1 warrior in each clearing the bot rules." };
-  return { text: "No card in the deck has this crafting cost. Check the circles on the card.", warn: true };
-}
-
-function Forecast({ suit, cost, cardsLeft }) {
-  if (!suit) return html`<div class="forecast"><p>Pick a suit to see what the bot will do this turn.</p></div>`;
-  const r = recruitText(cost, cardsLeft);
-  return html`
-    <div class="forecast" aria-live="polite">
-      <p>
-        ${suit === "bird"
-          ? html`Battle and move: in <b>all</b> clearings, because birds are wild.`
-          : `Battle and move: in ${suit} clearings.`}
-      </p>
-      <p class=${r.warn ? "warn" : ""}>${r.text}</p>
-    </div>
-  `;
-}
+const look = (k) => SUIT_LOOK[k] ?? { name: k, color: "var(--muted)" };
 
 function CardPreview({ suit, cost, cardRef }) {
-  const s = suit && SUITS[suit];
+  const s = suit && look(suit);
   return html`
     <div class="card-stage" aria-hidden="true">
       <div class=${suit ? "card face-up" : "card"} ref=${cardRef}>
@@ -64,7 +24,7 @@ function CardPreview({ suit, cost, cardRef }) {
           <div class="card-art">${s && html`<${Icon} name=${suit} />`}</div>
           <div class="card-cost">
             ${cost.length
-              ? cost.map((k, i) => html`<b key=${i} style=${`--c:${colorOf(k)}`}><${Icon} name=${k} /></b>`)
+              ? cost.map((k, i) => html`<b key=${i} style=${`--c:${look(k).color}`}><${Icon} name=${k} /></b>`)
               : html`<small>no cost</small>`}
           </div>
         </div>
@@ -76,7 +36,8 @@ function CardPreview({ suit, cost, cardRef }) {
 
 // Карта «летить» до табло бота: єдина анімація на сторінці, у відповідь на надсилання
 function flyCard(card, target) {
-  if (!card || !target || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  // прев'ю карти сховане (телефон): летіти нічому
+  if (!card?.offsetParent || !target || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
   const from = card.getBoundingClientRect();
   const to = target.getBoundingClientRect();
   const ghost = card.cloneNode(true);
@@ -90,13 +51,16 @@ function flyCard(card, target) {
   setTimeout(() => ghost.remove(), 720);
 }
 
-export function OrderCardForm({ sender, botRef, cardsLeft = null }) {
+export function OrderCardForm({ meta, sender, botRef }) {
   const [suit, setSuit] = useState(null);
   const [cost, setCost] = useState([]);
   const cardRef = useRef(null);
   const suitsRef = useRef(null);
 
-  const invalid = !suit || recruitText(cost, cardsLeft).warn;
+  const suits = meta?.suits ?? [];
+  const symbols = meta?.craft_symbols ?? [];
+  const maxCost = meta?.max_craft_cost ?? 0;
+  const invalid = !suit;
 
   const pickSuit = (k) => {
     setSuit(k);
@@ -105,11 +69,11 @@ export function OrderCardForm({ sender, botRef, cardsLeft = null }) {
   };
 
   const onSuitKey = (e) => {
-    const keys = Object.keys(SUITS);
+    const keys = suits;
     const d = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
     if (!d) return;
     e.preventDefault();
-    const i = keys.indexOf(suit ?? "fox");
+    const i = keys.indexOf(suit ?? keys[0]);
     pickSuit(keys[(i + d + keys.length) % keys.length]);
   };
 
@@ -128,8 +92,8 @@ export function OrderCardForm({ sender, botRef, cardsLeft = null }) {
         <fieldset class="suit-field">
           <legend>Card suit</legend>
           <div class="suits" role="radiogroup" aria-label="Card suit" ref=${suitsRef} onKeyDown=${onSuitKey}>
-            ${Object.entries(SUITS).map(
-              ([k, s]) => html`
+            ${suits.map(
+              (k) => html`
                 <button
                   key=${k}
                   type="button"
@@ -137,11 +101,11 @@ export function OrderCardForm({ sender, botRef, cardsLeft = null }) {
                   role="radio"
                   data-suit=${k}
                   aria-checked=${String(suit === k)}
-                  tabindex=${suit === k || (!suit && k === "fox") ? 0 : -1}
+                  tabindex=${suit === k || (!suit && k === suits[0]) ? 0 : -1}
                   onClick=${() => pickSuit(k)}
                 >
-                  <span class="token" style=${`--c:${s.color}`}><${Icon} name=${k} /></span>
-                  <span>${s.name}</span>
+                  <span class="token" style=${`--c:${look(k).color}`}><${Icon} name=${k} /></span>
+                  <span>${look(k).name}</span>
                 </button>
               `,
             )}
@@ -158,36 +122,35 @@ export function OrderCardForm({ sender, botRef, cardsLeft = null }) {
                   key=${`c${i}`}
                   type="button"
                   class="slot filled"
-                  style=${`--c:${colorOf(k)}`}
-                  aria-label=${`Remove ${costName(k)}`}
+                  style=${`--c:${look(k).color}`}
+                  aria-label=${`Remove ${look(k).name}`}
                   onClick=${() => setCost(cost.filter((_, j) => j !== i))}
                 >
                   <${Icon} name=${k} />
                 </button>`,
               )}
               ${Array.from(
-                { length: MAX_COST - cost.length },
+                { length: Math.max(maxCost - cost.length, 0) },
                 (_, i) => html`<span key=${`e${i}`} class="slot" aria-hidden="true"></span>`,
               )}
             </div>
             ${cost.length > 0 && html`<button type="button" class="link" onClick=${() => setCost([])}>Clear</button>`}
           </div>
           <div class="adders">
-            ${COST.map(
+            ${symbols.map(
               (k) => html`<button
                 key=${k}
                 type="button"
                 class="chip"
-                disabled=${cost.length >= MAX_COST}
+                disabled=${cost.length >= maxCost}
                 onClick=${() => setCost([...cost, k])}
               >
-                <i style=${`--c:${colorOf(k)}`}><${Icon} name=${k} /></i>${k === "any" ? "Any" : SUITS[k].name}
+                <i style=${`--c:${look(k).color}`}><${Icon} name=${k} /></i>${look(k).name}
               </button>`,
             )}
           </div>
         </fieldset>
 
-        <${Forecast} suit=${suit} cost=${cost} cardsLeft=${cardsLeft} />
       </div>
 
       <div class="send-dock">

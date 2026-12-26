@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from rootbot.common.types import Faction, OrderCard, PieceCounts, Suit
+from rootbot.common.types import BonusReason, Faction, OrderCard, PieceCounts, Suit
 from rootbot.game.actions import Battle, BattleResult, Move, Recruit, Score
 from rootbot.game.board import CLEARING_SUITS, Board, Clearing
 from rootbot.game.state import BOT, GameState
@@ -197,30 +197,28 @@ def evening(cards_in_schedule: int, *, schedule_size: int) -> int:
     return schedule_size - cards_in_schedule
 
 
-def card_given(*, points: int) -> Score:
-    """Poor Manual Dexterity: гравець мав би дати боту карту (зокрема Бродяга, коли допомагає боту
-    й бере предмет з Items for Sale). Карта скидається, а бот отримує `points` ПО з
-    `game.traits` у config/default.yaml.
+BONUS_REASONS = {
+    BonusReason.CARD_GIVEN: "poor manual dexterity: card given to bot",
+    BonusReason.BRUTAL_TACTICS: "brutal tactics: extra hit against the bot",
+    BonusReason.STAND_AND_DELIVER: "stand and deliver: card taken from the deck instead of the bot",
+}
+
+
+def bonus_score(reason: BonusReason, *, points: int) -> Score:
+    """ПО бота між ходами за сигналом оператора; `points` з `game.bonus_points` у
+    config/default.yaml (ключ — `reason.value`).
+
+    - `CARD_GIVEN` (Poor Manual Dexterity): гравець мав би дати боту карту (зокрема Бродяга, коли
+      допомагає боту й бере предмет з Items for Sale). Карта скидається.
+    - `BRUTAL_TACTICS`: людина в атаці на бота скинула карту й завдала +1 влучання. Бій іде в хід
+      людини, тож бот лише рахує ПО.
+    - `STAND_AND_DELIVER`: гравець на початку свого Світанку мав би взяти карту з руки бота. Руки в
+      бота немає (Poor Manual Dexterity), тож гравець бере верхню карту колоди.
 
     Інші риси бота нічого не рахують, їх виконують люди: карту з руки бота замінює верхня карта
     колоди, а засідки (Hates Surprises) проти бота не граються.
     """
-    return Score(points, "poor manual dexterity: card given to bot")
-
-
-def brutal_tactics(*, points: int) -> Score:
-    """Brutal Tactics: людина в атаці на бота скинула карту й завдала +1 влучання, а бот отримує
-    `points` ПО з `game.cards` у config/default.yaml. Бій іде в хід людини, тож бот лише рахує ПО.
-    """
-    return Score(points, "brutal tactics: extra hit against the bot")
-
-
-def stand_and_deliver(*, points: int) -> Score:
-    """Stand and Deliver!: гравець на початку свого Світанку мав би взяти карту з руки бота. Руки в
-    бота немає (Poor Manual Dexterity), тож гравець бере верхню карту колоди, а бот отримує
-    `points` ПО з `game.cards` у config/default.yaml.
-    """
-    return Score(points, "stand and deliver: card taken from the deck instead of the bot")
+    return Score(points, BONUS_REASONS[reason])
 
 
 def order_clearings(board: Board, card: OrderCard) -> list[Clearing]:

@@ -7,8 +7,17 @@
 у головному.
 Сигнали: методи-обробники кладуть їх у queue.Queue (потокобезпечна),
 Orchestrator бере next_signal().
-Статус для застосунку: BotStatus під threading.Lock; Orchestrator оновлює set_status(),
-застосунок читає current_state().
+Чого бот чекає від людини — WaitingFor у BotStatus.waiting_for (None — нічого, бот зайнятий).
+Сервер приймає лише сигнал, якого бот чекає зараз (ACCEPTED_SIGNALS за waiting_for),
+і EndGame — будь-коли; інший сигнал відхиляє з SignalRejected.
+Прийнявши відповідь на очікування (ANSWERS), сервер одразу ставить waiting_for = None,
+тож повторне натискання тієї самої кнопки відхиляється.
+Перевірка, черга й скидання waiting_for — одна дія під threading.Lock.
+Статус для застосунку: BotStatus під threading.Lock; Orchestrator оновлює set_status()
+(лише передані поля), застосунок читає current_state().
+
+Що бот робить, застосунок бере з окремих полів (phase, day_again, game_over, stuck_on, battle,
+...); step — лише підпис для людини, застосунок його не розбирає.
 
 Сигнали, які згодом замінить робот, позначені AUT-n: docs/autonomy.md.
 
@@ -20,10 +29,12 @@ from __future__ import annotations
 
 import queue
 import threading
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
+from enum import Enum
 from typing import Any
 
-from rootbot.common.types import ClearingId, Faction, OrderCard
+from rootbot.common.types import BonusReason, ClearingId, Faction, OrderCard
 
 
 @dataclass(frozen=True)
@@ -42,20 +53,12 @@ class NewGame:
 
 
 @dataclass(frozen=True)
-class CardGiven:
-    """Гравець мав би дати боту карту (Poor Manual Dexterity): бот отримує ПО (тимчасово: AUT-5)."""
+class BonusScore:
+    """ПО бота між ходами, яких камера не бачить: гравець мав би дати боту карту (Poor Manual
+    Dexterity, тимчасово: AUT-5), скинув проти бота Brutal Tactics чи зіграв Stand and Deliver!.
+    Скільки ПО за кожну причину — game.bonus_points."""
 
-
-@dataclass(frozen=True)
-class BrutalTactics:
-    """Гравець напав на бота й скинув Brutal Tactics (+1 влучання): бот отримує ПО. Бій іде в хід
-    людей, камера карти не бачить."""
-
-
-@dataclass(frozen=True)
-class StandAndDeliver:
-    """Гравець зіграв проти бота Stand and Deliver!: бере верхню карту колоди (руки в бота немає),
-    а бот отримує ПО. Камера карти не бачить."""
+    reason: BonusReason
 
 
 @dataclass(frozen=True)
@@ -67,7 +70,11 @@ class OrderCardRevealed:
 
 @dataclass(frozen=True)
 class DiceRolled:
-    """Результат кидка двох кубиків бою (0..3). Тимчасово кидає людина (AUT-2, AUT-3)."""
+    """Кидок двох кубиків бою, кожен 0..die_max (AUT-2, AUT-3).
+
+    game.dice: software — кидок бота з BattleInfo.rolls, який застосунок показав і підтвердив;
+    manual — кидок, який людина ввела в застосунку.
+    """
 
     rolls: tuple[int, int]
     vagabond_swords: int | None = None  # непошкоджені мечі, якщо захищається Бродяга
@@ -75,24 +82,57 @@ class DiceRolled:
     sappers: bool = False  # захисник скинув Sappers: +1 влучання по боту
 
 
-Signal = (
-    YourTurn
-    | EndGame
-    | NewGame
-    | CardGiven
-    | BrutalTactics
-    | StandAndDeliver
-    | OrderCardRevealed
-    | DiceRolled
-)
+Signal = YourTurn | EndGame | NewGame | BonusScore | OrderCardRevealed | DiceRolled
+
+
+class WaitingFor(Enum):
+    """Чого бот чекає від людини; значення йдуть застосунку як є."""
+
+    YOUR_TURN = "your_turn"
+    ORDER_CARD = "order_card"
+    DICE = "dice"
+    NEW_GAME = "new_game"  # після кінця гри: «Play again»
+
+
+class Phase(Enum):
+    """Фаза ходу бота; значення йдуть застосунку як є."""
+
+    BIRDSONG = "birdsong"
+    DAYLIGHT = "daylight"
+    EVENING = "evening"
+
+
+ACCEPTED_SIGNALS: dict[WaitingFor | None, tuple[type[Signal], ...]] = {
+    WaitingFor.YOUR_TURN: (YourTurn, BonusScore),
+    WaitingFor.ORDER_CARD: (OrderCardRevealed,),
+    WaitingFor.DICE: (DiceRolled,),
+    WaitingFor.NEW_GAME: (NewGame,),
+}
+"""Які сигнали сервер приймає за кожного значення waiting_for; EndGame — за будь-якого."""
+
+ANSWERS: tuple[type[Signal], ...] = (YourTurn, OrderCardRevealed, DiceRolled, NewGame)
+"""Сигнали, що відповідають на waiting_for: прийнявши такий, сервер ставить waiting_for = None."""
+
+
+class SignalRejected(ValueError):
+    """Сигнал прийшов, коли бот чекає іншого; обробник HTTP повертає застосунку помилку."""
+
+
+class InvalidSignal(SignalRejected):
+    """Сигнал некоректний сам по собі (напр. кидок поза 0..die_max), байдуже, чого бот чекає."""
 
 
 @dataclass(frozen=True)
 class BattleInfo:
-    """Бій, для якого бот чекає кубики: застосунок питає мечі Бродяги, лише якщо захищається він."""
+    """Бій, для якого бот чекає кубики: застосунок питає мечі Бродяги, лише якщо захищається він.
+
+    rolls — кидок бота (game.dice: software), який застосунок лише показує; None — кидок вводить
+    людина (manual).
+    """
 
     clearing: ClearingId
     defender: Faction
+    rolls: tuple[int, int] | None = None
 
 
 @dataclass(frozen=True)
@@ -109,62 +149,75 @@ class Notice:
     seconds: float
 
 
+_KEEP: Any = object()
+"""Значення за замовчуванням у set_status: поле не передали, воно лишається як є."""
+
+
 @dataclass(frozen=True)
 class BotStatus:
     """Що застосунок показує оператору."""
 
-    step: str = "starting"  # що бот робить зараз
-    # чого чекає від людини: "your_turn", "order_card", "dice", "new_game" (після кінця гри)
-    waiting_for: str | None = None
+    step: str = "starting"  # що бот робить зараз, підпис для людини
+    waiting_for: WaitingFor | None = None  # чого чекає від людини; None — нічого, бот зайнятий
     scores: dict[Faction, int] = field(default_factory=dict)
     message: str = ""  # що зробити людям (зняти фігурки, добрати карти)
     error: str | None = None  # остання помилка, якщо потрібна допомога
-    battle: BattleInfo | None = None  # поточний бій, поки waiting_for == "dice"
+    phase: Phase | None = None  # фаза ходу бота; None — не його хід
+    day_again: bool = False  # День заново: попередня карта наказу була без вартості крафту
+    stuck_on: str | None = None  # крок (вузол дерева), який людина має доробити руками
+    game_over: bool = False
+    battle: BattleInfo | None = None  # поточний бій, поки waiting_for == DICE
     winner: Faction | None = None  # хто набрав win_points (None, якщо гру завершив оператор)
     notice: Notice | None = None  # повідомлення бота (наприклад, ПО на Світанку), поки бот чекає
-    # поки waiting_for == "order_card": скільки карт Розкладу ще не відкрито в цьому ході
-    # (менше за schedule_size — День почався заново, бо попередня карта була без вартості крафту)
+    # поки waiting_for == ORDER_CARD: скільки карт Розкладу ще не відкрито в цьому ході
     cards_left: int | None = None
 
 
 class OperatorServer:
-    def __init__(self) -> None:
+    def __init__(self, die_max: int) -> None:
+        self._die_max = die_max
         self._signals: queue.Queue[Signal] = queue.Queue()
         self._status = BotStatus()
         self._lock = threading.Lock()
 
+    @property
+    def die_max(self) -> int:
+        return self._die_max
+
     # --- застосунок -> бот (обробники HTTP) ---
 
     def your_turn(self) -> None:
-        self._signals.put(YourTurn())
+        self._accept(YourTurn())
 
     def end_game(self) -> None:
-        self._signals.put(EndGame())
+        self._accept(EndGame())
 
     def new_game(self) -> None:
-        self._signals.put(NewGame())
+        self._accept(NewGame())
 
-    def card_given(self) -> None:
-        self._signals.put(CardGiven())
-
-    def brutal_tactics(self) -> None:
-        self._signals.put(BrutalTactics())
-
-    def stand_and_deliver(self) -> None:
-        self._signals.put(StandAndDeliver())
+    def bonus_score(self, reason: BonusReason) -> None:
+        self._accept(BonusScore(reason))
 
     def order_card(self, card: OrderCard) -> None:
-        self._signals.put(OrderCardRevealed(card))
+        """Приймає карту наказу. Масті перевіряє сам OrderCard: некоректну карту не створити."""
+        self._accept(OrderCardRevealed(card))
 
     def dice_rolled(
         self,
-        rolls: tuple[int, int],
+        rolls: Sequence[int],
         vagabond_swords: int | None = None,
         *,
         armorers: bool = False,
         sappers: bool = False,
     ) -> None:
-        self._signals.put(DiceRolled(rolls, vagabond_swords, armorers, sappers))
+        """Приймає кидок: два цілі 0..die_max, мечі Бродяги — None або ціле >= 0, карти захисника
+        armorers / sappers. Якщо кидав бот (BattleInfo.rolls), кидок має бути саме його:
+        перезавантаживши сторінку, не перекинеш.
+
+        Список із JSON стає кортежем. Некоректний кидок піднімає InvalidSignal з описом, що не так.
+        """
+        self._check_dice(rolls, vagabond_swords)
+        self._accept(DiceRolled((rolls[0], rolls[1]), vagabond_swords, armorers, sappers))
 
     def current_state(self) -> BotStatus:
         with self._lock:
@@ -179,15 +232,88 @@ class OperatorServer:
         except queue.Empty:
             return None
 
-    def set_status(self, **changes: Any) -> None:
+    def set_status(
+        self,
+        *,
+        step: str = _KEEP,
+        waiting_for: WaitingFor | None = _KEEP,
+        scores: dict[Faction, int] = _KEEP,
+        message: str = _KEEP,
+        error: str | None = _KEEP,
+        phase: Phase | None = _KEEP,
+        day_again: bool = _KEEP,
+        stuck_on: str | None = _KEEP,
+        game_over: bool = _KEEP,
+        battle: BattleInfo | None = _KEEP,
+        winner: Faction | None = _KEEP,
+        notice: Notice | None = _KEEP,
+        cards_left: int | None = _KEEP,
+    ) -> None:
+        """Замінює в стані передані поля; scores зберігає власною копією.
+
+        waiting_for, що не WaitingFor і не None, піднімає TypeError.
+        """
+        if waiting_for is not _KEEP and waiting_for is not None:
+            if not isinstance(waiting_for, WaitingFor):
+                raise TypeError(f"waiting_for must be WaitingFor or None, got {waiting_for!r}")
+        passed = {
+            "step": step,
+            "waiting_for": waiting_for,
+            "scores": scores,
+            "message": message,
+            "error": error,
+            "phase": phase,
+            "day_again": day_again,
+            "stuck_on": stuck_on,
+            "game_over": game_over,
+            "battle": battle,
+            "winner": winner,
+            "notice": notice,
+            "cards_left": cards_left,
+        }
+        changes = {name: value for name, value in passed.items() if value is not _KEEP}
+        if "scores" in changes:
+            changes["scores"] = dict(scores)
         with self._lock:
             self._status = replace(self._status, **changes)
 
     def reset_status(self) -> None:
-        """Нова партія: стан з нуля (рахунок, Keep, переможець)."""
+        """Нова партія: стан з нуля (рахунок, переможець, повідомлення)."""
         with self._lock:
             self._status = BotStatus()
 
+    def _check_dice(self, rolls: Sequence[int], vagabond_swords: int | None) -> None:
+        valid_die = range(self._die_max + 1)
+        if len(rolls) != 2 or not all(type(r) is int and r in valid_die for r in rolls):
+            raise InvalidSignal(
+                f"DiceRolled rejected: need 2 integers 0..{self._die_max}, got {rolls!r}"
+            )
+        if vagabond_swords is not None and not (
+            type(vagabond_swords) is int and vagabond_swords >= 0
+        ):
+            raise InvalidSignal(
+                f"DiceRolled rejected: vagabond_swords must be >= 0, got {vagabond_swords!r}"
+            )
+        battle = self.current_state().battle
+        if battle is not None and battle.rolls is not None and tuple(rolls) != battle.rolls:
+            raise InvalidSignal(
+                f"DiceRolled rejected: the bot rolled {list(battle.rolls)}, got {list(rolls)}"
+            )
+
+    def _accept(self, signal: Signal) -> None:
+        """Кладе сигнал у чергу, якщо бот його зараз чекає (ANSWERS ще й скидають waiting_for).
+
+        Інакше піднімає SignalRejected з назвою сигналу й поточним waiting_for.
+        """
+        with self._lock:
+            waiting_for = self._status.waiting_for
+            if not isinstance(signal, (EndGame, *ACCEPTED_SIGNALS.get(waiting_for, ()))):
+                name = type(signal).__name__
+                raise SignalRejected(f"{name} rejected: waiting_for is {waiting_for}")
+            if isinstance(signal, ANSWERS):
+                self._status = replace(self._status, waiting_for=None)
+            self._signals.put(signal)
+
 
 def create_operator_server(cfg: dict) -> OperatorServer:
-    return OperatorServer()
+    return OperatorServer(die_max=cfg["game"]["die_max"])

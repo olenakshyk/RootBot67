@@ -1,10 +1,14 @@
 // Екрани за станом бота (GET /state) і дії, доступні завжди («Інші сигнали»).
-// Тексти кроків (step) задає Orchestrator; тут вони лише перекладаються людською мовою.
+// Що бот робить, береться з полів стану (phase, stuck_on, ...); step — лише підпис, який тут
+// перекладається людською мовою для показу, а незнайомий показується як є.
 
 import { useEffect, useRef } from "preact/hooks";
 import { ArmNote, html, Icon, Medal, ScoreItem, SendButton } from "./ui.js";
 
-// Вузли дерева Orchestrator -> що бот робив
+// Фаза ходу бота (state.phase) -> назва на банері
+export const PHASE_NAME = { birdsong: "Birdsong", daylight: "Daylight", evening: "Evening" };
+
+// Вузли дерева Orchestrator (state.stuck_on) -> що бот робив
 const NODES = {
   ScanBoard: "looking over the board",
   Birdsong: "Birdsong scoring",
@@ -12,8 +16,11 @@ const NODES = {
   Rescan: "re-checking the battle clearings",
   Moves: "moving warriors",
   Recruits: "recruiting warriors",
+  WaitLossesRemoved: "waiting for the battle losses",
+  Evening: "Evening",
+  FinishTurn: "finishing the turn",
+  ScoreBetweenTurns: "moving the score token",
 };
-const NODE_PHASE = { ScanBoard: "Birdsong", Birdsong: "Birdsong" };
 
 const STEPS = {
   "birdsong: scanning the board": "Looking over the board",
@@ -25,20 +32,8 @@ const STEPS = {
   evening: "Wrapping up the turn",
 };
 
-export function phaseOf(step) {
-  if (step.startsWith("needs help: ")) return NODE_PHASE[step.slice(12)] ?? "Daylight";
-  if (step.startsWith("birdsong")) return "Birdsong";
-  if (step.startsWith("daylight") || step.startsWith("battle")) return "Daylight";
-  if (step.startsWith("evening")) return "Evening";
-  return null;
-}
-
-export function stepText(step) {
-  if (STEPS[step]) return STEPS[step];
-  const battle = step.match(/^battle in clearing (\d+)/);
-  if (battle) return `Battle in clearing ${battle[1]}`;
-  if (step.startsWith("needs help: ")) return `Stuck on ${NODES[step.slice(12)] ?? step.slice(12)}`;
-  return step.charAt(0).toUpperCase() + step.slice(1);
+function stepText(step) {
+  return STEPS[step] ?? step.charAt(0).toUpperCase() + step.slice(1);
 }
 
 // --- головні екрани (вміст аркуша) ---
@@ -81,16 +76,37 @@ export function PlayersTurn({ sender }) {
   `;
 }
 
-// Після збою (AUT-7): людина доробляє крок руками й продовжує той самий крок
+// Після боїв (WaitLossesRemoved): рука прибрала втрати бота, люди знімають свої й продовжують хід.
+// Що кому зняти — у state.message («For the players»).
+export function LossesRemoval({ sender }) {
+  return html`
+    <div class="center">
+      <h3>Remove your battle losses</h3>
+      <p class="lead">Take off the pieces each faction lost, as listed for the players. Then the bot looks at those clearings again.</p>
+      <${SendButton}
+        class="go"
+        label="Pieces removed, continue"
+        busyLabel="Continuing"
+        inflight=${sender.inflight}
+        busy=${sender.busy}
+        onClick=${() => !sender.busy && sender.send("your-turn")}
+      />
+      ${sender.error && html`<p class="send-error" role="alert">${sender.error}</p>`}
+    </div>
+  `;
+}
+
+// Після збою (AUT-7): людина доробляє крок руками й продовжує той самий крок (stuck_on);
+// без stuck_on хід перервано зовсім
 export function NeedsHelp({ state, sender }) {
-  const aborted = state.step === "turn aborted";
+  const aborted = !state.stuck_on;
   return html`
     <div>
       <h3>${aborted ? "The bot gave up this turn" : "Finish this step by hand"}</h3>
       <p class="lead">
         ${aborted
           ? "The arm went back home and the turn is over. Tidy the board, then start the next turn when it's the bot's go."
-          : `The bot couldn't finish ${NODES[state.step.slice(12)] ?? "this step"} and moved the arm away.`}
+          : `The bot couldn't finish ${NODES[state.stuck_on] ?? "this step"} and moved the arm away.`}
       </p>
       ${!aborted &&
       html`<ol class="steps">
@@ -195,31 +211,33 @@ export function GameOver({ state, sender }) {
 
 // --- інші сигнали ---
 
-// Карти, за які бот отримує ПО в хід людей (docs/game-rules.md, «Карти гравців проти бота»)
-const SCORING_SIGNALS = [
-  { name: "card-given", label: "Card given to bot", note: "Card given: the bot scores 1 VP." },
-  { name: "brutal-tactics", label: "Brutal Tactics", note: "Brutal Tactics: the bot scores 1 VP." },
-  {
-    name: "stand-and-deliver",
+// ПО між ходами (POST /signals/bonus-score): за що — з бота (meta.bonus_reasons), тут лише підписи.
+// Скільки ПО, рахує бот (game.bonus_points) і пише сам; тут чисел немає.
+const BONUS_LOOK = {
+  card_given: { label: "Card given to bot", note: "Card given: the bot scores for it." },
+  brutal_tactics: { label: "Brutal Tactics", note: "Brutal Tactics: the bot scores for it." },
+  stand_and_deliver: {
     label: "Stand and Deliver!",
-    note: "Stand and Deliver!: take the top card of the deck, the bot scores 1 VP.",
+    note: "Stand and Deliver!: take the top card of the deck, the bot scores for it.",
   },
-];
+};
+const bonusLook = (reason) => BONUS_LOOK[reason] ?? { label: reason, note: "Sent to the bot." };
 
-export function OtherSignals({ sender, onEndGame, disabled }) {
+export function OtherSignals({ meta, sender, onEndGame, disabled }) {
+  const reasons = meta?.bonus_reasons ?? [];
   return html`
     <section class="others" aria-labelledby="others-title">
       <h2 id="others-title">Other signals</h2>
       <div class="others-row">
-        ${SCORING_SIGNALS.map(
-          (s, i) => html`<button
-            key=${s.name}
+        ${reasons.map(
+          (reason, i) => html`<button
+            key=${reason}
             type="button"
             class=${i === 0 ? "slab quiet torn wide" : "slab quiet torn"}
             aria-disabled=${String(disabled)}
-            onClick=${() => !disabled && sender.send(s.name, null, s.note)}
+            onClick=${() => !disabled && sender.send("bonus-score", { reason }, bonusLook(reason).note)}
           >
-            ${s.label}
+            ${bonusLook(reason).label}
           </button>`,
         )}
         <button

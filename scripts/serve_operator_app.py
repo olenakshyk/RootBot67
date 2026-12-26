@@ -2,35 +2,39 @@
 
 Для роботи над інтерфейсом (#26). Замість Orchestrator симулятор відповідає на сигнали
 тими самими кроками й текстами, що й справжній, і проходить усі екрани по колу:
-«Хід бота» -> огляд дошки -> карта наказу -> кубики -> рух, набір -> Вечір -> знову «Хід бота».
+«Хід бота» -> огляд дошки -> карта наказу -> кубики (кидає бот) -> люди знімають втрати -> рух,
+набір -> Вечір -> знову «Хід бота».
 Карта без вартості крафту: після набору бот просить наступну карту (День заново), а коли Розклад
 скінчився, іде до Вечора.
 З --fail набір один раз «ламається» й чекає допомоги (AUT-7), з --vagabond захищається Бродяга
-(застосунок питає його мечі). Бот виграє, щойно набере game.win_points; --score N дає йому N ПО
-на старті, щоб швидко дійти до кінця гри. «Play again» починає нову партію.
+(застосунок питає його мечі), з --manual-dice кубики вводять люди (game.dice: manual).
+Бот виграє, щойно набере game.win_points; --score N дає йому N ПО на старті, щоб швидко дійти
+до кінця гри. «Play again» починає нову партію.
 
     python scripts/serve_operator_app.py
     python scripts/serve_operator_app.py --port 8001 --delay 1 --fail --vagabond --score 27
+    python scripts/serve_operator_app.py --manual-dice
 
 Відкрити http://localhost:8000/ (з телефона в тій самій Wi-Fi: http://<IP ноутбука>:8000/).
 Хост і порт — з config/default.yaml -> operator_server (local.yaml поверх).
 """
 
 import argparse
+import random
 import time
 
 from rootbot.app.operator_api import start_operator_api
 from rootbot.app.operator_ui import (
     BattleInfo,
-    BrutalTactics,
-    CardGiven,
+    BonusScore,
     DiceRolled,
     EndGame,
     NewGame,
     Notice,
     OperatorServer,
     OrderCardRevealed,
-    StandAndDeliver,
+    Phase,
+    WaitingFor,
     YourTurn,
 )
 from rootbot.common.types import ClearingId, Faction
@@ -46,6 +50,7 @@ def main() -> None:
     ap.add_argument("--delay", type=float, default=2, help="how long each fake step takes, s")
     ap.add_argument("--fail", action="store_true", help="fail once while recruiting, wait for help")
     ap.add_argument("--vagabond", action="store_true", help="the Vagabond defends in the battle")
+    ap.add_argument("--manual-dice", action="store_true", help="the operator enters the roll")
     ap.add_argument("--score", type=int, default=0, help="bot's VP at the start of each game")
     args = ap.parse_args()
 
@@ -53,7 +58,8 @@ def main() -> None:
     if args.port is not None:
         cfg["operator_server"]["port"] = args.port
 
-    server = OperatorServer()
+    die_max = cfg["game"]["die_max"]
+    server = OperatorServer(die_max=die_max)
     win_points = cfg["game"]["win_points"]
     scores: dict[Faction, int] = {}
 
@@ -73,8 +79,11 @@ def main() -> None:
         status(step=name, waiting_for=None, **changes)
         time.sleep(args.delay)
 
+    def idle() -> None:
+        status(step="idle", waiting_for=WaitingFor.YOUR_TURN, phase=None)
+
     schedule_size = cfg["game"]["evening"]["schedule_size"]
-    turn = {"cards_used": 0, "card": None}  # карти Розкладу, відкриті в цьому ході
+    turn = {"cards_used": 0, "card": None, "losses": False}  # що вже було в цьому ході
 
     def recruit_then_next() -> None:
         """Набір; карта без вартості крафту — День заново з наступною картою або Вечір."""
@@ -82,105 +91,128 @@ def main() -> None:
         if not turn["card"].craft_cost and turn["cards_used"] < schedule_size:
             status(
                 step="daylight: no craft cost, reveal the next order card",
-                waiting_for="order_card",
+                waiting_for=WaitingFor.ORDER_CARD,
+                day_again=True,
                 cards_left=schedule_size - turn["cards_used"],
             )
             return
-        step("evening", message=f"draw {turn['cards_used']} order cards into the Schedule")
+        message = f"draw {turn['cards_used']} order cards into the Schedule"
+        step("evening", phase=Phase.EVENING, message=message)
         scores[Faction.MARQUISE_BOT] += 1
-        status(step="idle", waiting_for="your_turn")
+        idle()
+
+    def move_then_recruit() -> bool:
+        """Рух і набір; з --fail набір один раз «ламається». False — чекаємо допомоги."""
+        nonlocal failed
+        step("daylight: move")
+        if args.fail and not failed:
+            failed = True
+            status(
+                step="needs help: Recruits",
+                waiting_for=WaitingFor.YOUR_TURN,
+                stuck_on="Recruits",
+                error="Recruits: arm: grasp failed (fake)",
+            )
+            return False
+        recruit_then_next()
+        return True
+
+    def game_over(winner: Faction | None) -> None:
+        status(
+            step="game over",
+            waiting_for=WaitingFor.NEW_GAME,
+            game_over=True,
+            winner=winner,
+            phase=None,
+            day_again=False,
+            stuck_on=None,
+            notice=None,
+            battle=None,
+            cards_left=None,
+            message="",
+            error=None,
+        )
 
     api = start_operator_api(server, cfg)
     print(f"http://localhost:{api.port}/  (Ctrl+C to stop)")
     time.sleep(args.delay)  # «starting»: бот підключає камеру й руку
-    status(step="idle", waiting_for="your_turn")
+    idle()
 
     failed = False
     try:
         while True:
-            signal = server.next_signal()
+            signal = server.next_signal()  # сервер сам відкидає сигнали не в час (409)
             if signal is None:
                 time.sleep(POLL_S)
                 continue
             print(signal)
             now = server.current_state()
 
-            if isinstance(signal, NewGame) and now.step == "game over":
+            if isinstance(signal, NewGame):
                 new_scores()
                 failed = False
                 server.reset_status()
                 time.sleep(args.delay)  # «starting»
-                status(step="idle", waiting_for="your_turn")
-            elif isinstance(signal, EndGame) and now.step != "game over":
-                status(
-                    step="game over", waiting_for="new_game", message="", error=None, battle=None
-                )
-            elif now.step == "game over":
-                print("  ignored: game over")
-            elif isinstance(signal, (CardGiven, BrutalTactics, StandAndDeliver)):
-                scores[Faction.MARQUISE_BOT] += 1
+                idle()
+            elif isinstance(signal, EndGame):
+                game_over(None)
+            elif isinstance(signal, BonusScore):
+                scores[Faction.MARQUISE_BOT] += cfg["game"]["bonus_points"][signal.reason.value]
                 status()
-            elif isinstance(signal, YourTurn) and now.error and now.step.startswith("needs help"):
-                status(waiting_for=None, error=None)  # людина допомогла: той самий крок далі
+            elif isinstance(signal, YourTurn) and now.stuck_on:
+                status(waiting_for=None, error=None, stuck_on=None)  # людина допомогла
                 recruit_then_next()
-            elif isinstance(signal, YourTurn) and now.waiting_for == "your_turn":
-                step("birdsong: scanning the board", message="", error=None)
+            elif isinstance(signal, YourTurn) and turn["losses"]:
+                turn["losses"] = False  # люди зняли втрати після бою
+                step("daylight: scanning the battle clearings", message="")
+                move_then_recruit()
+            elif isinstance(signal, YourTurn):
+                step("birdsong: scanning the board", phase=Phase.BIRDSONG, message="", error=None)
                 scores[Faction.MARQUISE_BOT] += 4  # Світанок: галявини 1 і 5
                 notice_s = cfg["orchestrator"]["notice_s"]
                 notice = Notice("birdsong", 4, (ClearingId(1), ClearingId(5)), notice_s)
                 status(step="birdsong: scored", notice=notice)
                 time.sleep(notice_s)
-                turn.update(cards_used=0, card=None)
+                turn.update(cards_used=0, card=None, losses=False)
                 status(
                     step="daylight: reveal the left order card",
-                    waiting_for="order_card",
+                    waiting_for=WaitingFor.ORDER_CARD,
+                    phase=Phase.DAYLIGHT,
                     notice=None,
                     cards_left=schedule_size,
                 )
-            elif isinstance(signal, OrderCardRevealed) and now.waiting_for == "order_card":
+            elif isinstance(signal, OrderCardRevealed):
                 turn["card"] = signal.card
                 turn["cards_used"] += 1
-                step("daylight", cards_left=None)
+                step("daylight", day_again=False, cards_left=None)
                 where = f"battle in clearing {BATTLE_CLEARING} vs {defender.value}"
+                rolls = (random.randint(0, die_max), random.randint(0, die_max))
+                if args.manual_dice:
+                    rolls = None  # кидок вводять люди
                 status(
                     step=f"{where}: roll the dice",
-                    waiting_for="dice",
-                    battle=BattleInfo(BATTLE_CLEARING, defender),
+                    waiting_for=WaitingFor.DICE,
+                    battle=BattleInfo(BATTLE_CLEARING, defender, rolls),
                 )
-            elif isinstance(signal, DiceRolled) and now.waiting_for == "dice":
+            elif isinstance(signal, DiceRolled):
                 hits = max(signal.rolls)
-                if signal.vagabond_swords is not None:
-                    print(f"  vagabond swords: {signal.vagabond_swords}")
                 if signal.armorers:
                     hits = 0  # як у resolve_battle: Armorers скасовує влучання від кубика
-                message = f"{defender.value}: remove {hits} in clearing {BATTLE_CLEARING}"
-                step("daylight: battle", message=message, battle=None)
-                step("daylight: move")
-                if args.fail and not failed:
-                    failed = True
-                    status(
-                        step="needs help: Recruits",
-                        waiting_for="your_turn",
-                        error="Recruits: arm: grasp failed (fake)",
-                    )
-                    continue
-                recruit_then_next()
-            else:
-                print(f"  ignored: bot waits for {now.waiting_for}")
-
-            # перемога одразу, як у Orchestrator.add_score
-            if (
-                scores[Faction.MARQUISE_BOT] >= win_points
-                and server.current_state().step != "game over"
-            ):
+                if signal.armorers or signal.sappers:
+                    print(f"  armorers: {signal.armorers}, sappers: {signal.sappers}")
+                if signal.vagabond_swords is not None:
+                    print(f"  vagabond swords: {signal.vagabond_swords}")
+                step("daylight: battle", battle=None)
+                turn["losses"] = True
                 status(
-                    step="game over",
-                    waiting_for="new_game",
-                    winner=Faction.MARQUISE_BOT,
-                    message="",
-                    error=None,
-                    battle=None,
+                    step="daylight: remove your pieces, then press Bot turn",
+                    waiting_for=WaitingFor.YOUR_TURN,
+                    message=f"{defender.value}: remove {hits} in clearing {BATTLE_CLEARING}",
                 )
+
+            # перемога одразу, як у Orchestrator.score_action
+            if scores[Faction.MARQUISE_BOT] >= win_points and not server.current_state().game_over:
+                game_over(Faction.MARQUISE_BOT)
     except KeyboardInterrupt:
         pass
     finally:

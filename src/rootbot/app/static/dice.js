@@ -1,13 +1,16 @@
-// Бій (waiting_for = "dice", AUT-2, AUT-3): кубики кидає сам застосунок.
-// Оператор (для Бродяги — спершу його мечі) натискає «Roll the dice», два 12-гранні кубики котяться по лотку.
-// Коли обидва впали, захисник може скинути Armorers чи Sappers (вирішує, вже бачачи кидок); оператор позначає
-// їх і надсилає результат боту (POST /signals/dice). Перекинути не можна: кидок один, як за столом.
+// Бій (waiting_for = "dice", AUT-2, AUT-3).
+// game.dice: software — кубики кинув бот (state.battle.rolls). Оператор (для Бродяги — спершу його мечі) натискає
+// «Roll the dice», два 12-гранні кубики котяться по лотку до кидка бота. Коли обидва впали, захисник може скинути
+// Armorers чи Sappers (вирішує, вже бачачи кидок); оператор позначає їх і надсилає кидок назад боту
+// (POST /signals/dice). Перезавантаження сторінки кидка не змінює: він у бота.
+// game.dice: manual (battle.rolls = null) — люди кидають справжні кубики й вибирають тут, що випало, і карти.
 // Хто скільки влучив, рахує бот (game/marquise_bot.resolve_battle).
 
 import { useEffect, useRef, useState } from "preact/hooks";
 import { BOT, FACTIONS, factionName, html, SendButton } from "./ui.js";
 
 const SWORDS = [0, 1, 2, 3, 4, 5, 6, 7]; // непошкоджені мечі Бродяги; більше в партії не буває
+const DEFAULT_DIE_MAX = 3; // поки довідники бота (GET /meta) не прийшли
 const ROLL_MS = 1500; // скільки котиться перший кубик
 const STAGGER_MS = 260; // другий падає трохи пізніше
 // Карти, які захисник може скинути в бою бота (docs/game-rules.md, «Карти гравців проти бота»)
@@ -15,14 +18,7 @@ const DEFENDER_CARDS = [
   { key: "armorers", name: "Armorers", effect: "Ignores the rolled hits the defender takes" },
   { key: "sappers", name: "Sappers", effect: "Deals the bot 1 extra hit" },
 ];
-
-// Кубик бою Root: 12 граней, по три на кожне значення 0..3, тобто рівномірно 0..3.
-// crypto, а не Math.random: 256 ділиться на 4, тож без перекосу.
-function rollDie() {
-  const byte = new Uint8Array(1);
-  crypto.getRandomValues(byte);
-  return byte[0] % 4;
-}
+const NO_CARDS = { armorers: false, sappers: false };
 
 // Додекаедр спереду: десятикутний контур, п'ятикутна грань посередині й п'ять граней навколо
 const R = 46;
@@ -39,7 +35,7 @@ const FACETS = INNER.map((p, i) =>
 );
 const SHADES = ["#e9dcb8", "#dccb9f", "#cfbb8a", "#d6c393", "#e3d4ab"]; // світло зліва згори
 
-function D12({ value, rolling, index, onLanded }) {
+function D12({ value, rolling, index, onLanded, dieMax }) {
   const ref = useRef(null);
   const [shown, setShown] = useState(null);
 
@@ -57,7 +53,7 @@ function D12({ value, rolling, index, onLanded }) {
     const flicker = () => {
       const p = (performance.now() - start) / duration;
       if (p >= 0.82) return setShown(value);
-      setShown(Math.floor(Math.random() * 4));
+      setShown(Math.floor(Math.random() * (dieMax + 1)));
       timer = setTimeout(flicker, 45 + p * p * 260);
     };
     flicker();
@@ -113,13 +109,14 @@ function Plate({ faction }) {
   return html`<div class="plate torn" style=${`--faction:${f.color}`}>${f.name}</div>`;
 }
 
-function Swords({ value, onChange, locked }) {
+// Ряд кнопок-значень (мечі Бродяги, грань кубика)
+function Faces({ legend, hint, label, values, value, onChange, locked, kind = "swords" }) {
   return html`
-    <fieldset class="swords">
-      <legend>Vagabond's swords</legend>
-      <p class="hint">Count the undamaged swords first: the Vagabond can't deal more hits than that.</p>
-      <div class="faces" role="radiogroup" aria-label="Undamaged swords">
-        ${SWORDS.map(
+    <fieldset class=${kind}>
+      <legend>${legend}</legend>
+      ${hint && html`<p class="hint">${hint}</p>`}
+      <div class="faces" role="radiogroup" aria-label=${label}>
+        ${values.map(
           (v) => html`<button
             key=${v}
             type="button"
@@ -137,17 +134,45 @@ function Swords({ value, onChange, locked }) {
   `;
 }
 
+function Swords({ value, onChange, locked }) {
+  return html`<${Faces}
+    legend="Vagabond's swords"
+    hint="Undamaged swords: the Vagabond deals at most that many hits."
+    label="Undamaged swords"
+    values=${SWORDS}
+    value=${value}
+    onChange=${onChange}
+    locked=${locked}
+  />`;
+}
+
+function Versus({ battle }) {
+  return html`<div class="versus" aria-label=${`Marquise bot attacks the ${factionName(battle.defender)}`}>
+    <${Plate} faction=${BOT} />
+    <span class="vs" aria-hidden="true">VS</span>
+    <${Plate} faction=${battle.defender} />
+  </div>`;
+}
+
+export function DiceForm({ battle, meta, sender }) {
+  const dieMax = meta?.die_max ?? DEFAULT_DIE_MAX;
+  return battle?.rolls
+    ? html`<${BotRoll} battle=${battle} dieMax=${dieMax} sender=${sender} />`
+    : html`<${ManualRoll} battle=${battle} dieMax=${dieMax} sender=${sender} />`;
+}
+
 function DefenderCards({ defender, cards, onToggle, locked }) {
   return html`
     <fieldset class="defender-cards">
       <legend>Cards the ${defender ? factionName(defender) : "defender"} discarded</legend>
-      <p class="hint">Tap the card if the defender discarded it in this battle. None? Just send the roll.</p>
+      <p class="hint">Tap a card if the defender discarded it in this battle. None? Just send the roll.</p>
       <div class="card-toggles">
         ${DEFENDER_CARDS.map(
           (c) => html`<button
             key=${c.key}
             type="button"
             class="card-toggle"
+            title=${c.effect}
             aria-pressed=${String(cards[c.key])}
             aria-disabled=${String(locked)}
             onClick=${() => !locked && onToggle(c.key)}
@@ -161,24 +186,71 @@ function DefenderCards({ defender, cards, onToggle, locked }) {
   `;
 }
 
-// phase: ready -> rolling -> landed (оператор позначає карти захисника й надсилає результат боту)
-export function DiceForm({ battle, sender }) {
+function useDefenderCards() {
+  const [cards, setCards] = useState(NO_CARDS);
+  const toggle = (key) => setCards((now) => ({ ...now, [key]: !now[key] }));
+  return [cards, toggle];
+}
+
+// Кидок людей (game.dice: manual): що випало на двох кубиках і чи скинув захисник карти
+function ManualRoll({ battle, dieMax, sender }) {
   const [swords, setSwords] = useState(null);
-  const [rolls, setRolls] = useState(null);
-  const [phase, setPhase] = useState("ready");
-  const [cards, setCards] = useState({ armorers: false, sappers: false });
-  const landed = useRef(0);
+  const [rolls, setRolls] = useState([null, null]);
+  const [cards, toggleCard] = useDefenderCards();
   const vagabond = battle?.defender === "vagabond";
+  const faces = Array.from({ length: dieMax + 1 }, (_, i) => i);
+  const ready = rolls.every((r) => r !== null) && (!vagabond || swords !== null);
+  const pick = (i) => (v) => setRolls(rolls.map((r, j) => (j === i ? v : r)));
+  const send = () =>
+    ready && !sender.busy && sender.send("dice", { rolls, vagabond_swords: vagabond ? swords : null, ...cards });
+
+  return html`
+    <div>
+      ${battle && html`<${Versus} battle=${battle} />`}
+      ${vagabond && html`<${Swords} value=${swords} onChange=${setSwords} locked=${false} />`}
+      ${[0, 1].map(
+        (i) => html`<${Faces}
+          key=${i}
+          kind="die-faces"
+          legend=${`Die ${i + 1}`}
+          label=${`Die ${i + 1} shows`}
+          values=${faces}
+          value=${rolls[i]}
+          onChange=${pick(i)}
+          locked=${false}
+        />`,
+      )}
+      <${DefenderCards} defender=${battle?.defender} cards=${cards} onToggle=${toggleCard} locked=${sender.busy} />
+      <div class="send-dock">
+        <${SendButton}
+          label="Send the roll"
+          busyLabel="Roll sent"
+          inflight=${sender.inflight}
+          disabled=${!ready}
+          busy=${sender.busy}
+          onClick=${send}
+        />
+        ${sender.error && html`<p class="send-error" role="alert">${sender.error}</p>`}
+      </div>
+    </div>
+  `;
+}
+
+// Кидок бота (game.dice: software). phase: ready -> rolling -> landed (кидок іде назад боту)
+function BotRoll({ battle, dieMax, sender }) {
+  const [swords, setSwords] = useState(null);
+  const [phase, setPhase] = useState("ready");
+  const [cards, toggleCard] = useDefenderCards();
+  const landed = useRef(0);
+  const rolls = battle.rolls;
+  const vagabond = battle.defender === "vagabond";
   const canRoll = phase === "ready" && (!vagabond || swords !== null) && !sender.busy;
 
-  const body = () => ({ rolls, vagabond_swords: vagabond ? swords : null, ...cards });
-  const toggleCard = (key) => setCards((now) => ({ ...now, [key]: !now[key] }));
-  const send = () => !sender.busy && sender.send("dice", body());
+  const send = () => !sender.busy && sender.send("dice", { rolls, vagabond_swords: vagabond ? swords : null, ...cards });
 
   const roll = () => {
     if (!canRoll) return;
     landed.current = 0;
-    setRolls([rollDie(), rollDie()]);
     setPhase("rolling");
   };
 
@@ -195,12 +267,7 @@ export function DiceForm({ battle, sender }) {
 
   return html`
     <div>
-      ${battle &&
-      html`<div class="versus" aria-label=${`Marquise bot attacks the ${factionName(battle.defender)}`}>
-        <${Plate} faction=${BOT} />
-        <span class="vs" aria-hidden="true">VS</span>
-        <${Plate} faction=${battle.defender} />
-      </div>`}
+      <${Versus} battle=${battle} />
       ${vagabond && html`<${Swords} value=${swords} onChange=${setSwords} locked=${phase !== "ready"} />`}
 
       <div class="tray" aria-live="polite">
@@ -209,17 +276,18 @@ export function DiceForm({ battle, sender }) {
             (i) => html`<${D12}
               key=${i}
               index=${i}
-              value=${rolls?.[i] ?? null}
+              value=${phase === "ready" ? null : rolls[i]}
               rolling=${phase !== "ready"}
               onLanded=${onLanded}
+              dieMax=${dieMax}
             />`,
           )}
         </div>
-        <p class="tray-status">${status ?? "The site rolls both battle dice for you."}</p>
+        <p class="tray-status">${status ?? "Roll to see the bot's dice."}</p>
       </div>
 
       ${phase === "landed" &&
-      html`<${DefenderCards} defender=${battle?.defender} cards=${cards} onToggle=${toggleCard} locked=${sender.busy} />`}
+      html`<${DefenderCards} defender=${battle.defender} cards=${cards} onToggle=${toggleCard} locked=${sender.busy} />`}
 
       <div class="send-dock">
         ${phase === "landed"
@@ -237,9 +305,8 @@ export function DiceForm({ battle, sender }) {
               aria-disabled=${String(!canRoll)}
               onClick=${roll}
             >
-              ${phase === "ready" ? "Roll the dice" : "Rolling…"}
+              ${phase === "rolling" ? "Rolling…" : vagabond && swords === null ? "Pick the swords first" : "Roll the dice"}
             </button>`}
-        ${vagabond && swords === null && html`<p class="hint send-hint">Pick the Vagabond's swords to roll.</p>`}
         ${sender.error && html`<p class="send-error" role="alert">${sender.error}</p>`}
       </div>
     </div>
