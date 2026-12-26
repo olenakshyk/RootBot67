@@ -606,7 +606,7 @@ legend {
   grid-template-areas:
     "suit suit"
     "cost cost"
-    "card forecast";
+    "card card";
   align-items: start;
 }
 .card-stage {
@@ -621,25 +621,6 @@ legend {
 .cost-field {
   grid-area: cost;
 }
-.forecast {
-  grid-area: forecast;
-  align-self: stretch;
-  margin: 0;
-  padding: 12px 14px;
-  border-left: 4px solid var(--marquise);
-  background: rgba(255, 250, 235, 0.55);
-  font-size: 0.98rem;
-}
-.forecast p {
-  margin: 0;
-}
-.forecast p + p {
-  margin-top: 4px;
-}
-.forecast .warn {
-  color: var(--error-ink);
-}
-
 .suits {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
@@ -977,9 +958,6 @@ legend {
   color: var(--parchment-light);
   text-align: center;
   font-weight: 500;
-}
-.send-hint {
-  margin: 10px 0 0;
 }
 
 /* ---------- Кнопки-плашки ---------- */
@@ -1348,8 +1326,7 @@ dialog::backdrop {
     grid-template-columns: 200px 1fr;
     grid-template-areas:
       "card suit"
-      "card cost"
-      "forecast forecast";
+      "card cost";
     column-gap: 36px;
   }
   .card-stage {
@@ -1373,9 +1350,6 @@ dialog::backdrop {
   .card-back {
     font-size: 1rem;
     padding: 16px;
-  }
-  .forecast {
-    align-self: auto;
   }
   .send-dock {
     position: static;
@@ -1406,6 +1380,239 @@ dialog::backdrop {
   }
   .score .bar {
     font-size: 0.92rem;
+  }
+}
+
+/* ---------- Наведення: лише там, де є миша чи тачпад ---------- */
+.slab,
+.chip,
+.slot.filled {
+  transition:
+    transform 140ms ease,
+    filter 140ms ease;
+}
+@media (hover: hover) {
+  .slab:not([aria-disabled="true"], :disabled):hover,
+  .chip:not(:disabled):hover {
+    transform: translateY(-2px);
+    filter: brightness(1.08);
+  }
+  .slab:not([aria-disabled="true"], :disabled):hover::before {
+    box-shadow: 0 6px 0 var(--ink);
+  }
+  .slab:not([aria-disabled="true"], :disabled):active {
+    transform: translateY(2px);
+  }
+  .suit:hover .token {
+    transform: translateY(-4px);
+  }
+  .face:not([aria-checked="true"], [aria-disabled="true"]):hover {
+    transform: translateY(-2px);
+    background: var(--parchment);
+  }
+  .slot.filled:hover {
+    transform: scale(1.1);
+  }
+  .link:hover {
+    color: var(--ink);
+  }
+}
+
+/* ---------- Екран гри вміщається у висоту ----------
+   dvh — висота без панелей браузера телефона. Де прокрутка ще лишилась, смуги не видно. */
+html {
+  scrollbar-width: none;
+}
+html::-webkit-scrollbar {
+  display: none;
+}
+.app {
+  min-height: 100dvh;
+  padding-bottom: 12px;
+  align-content: start;
+}
+@media (max-height: 920px) {
+  .app {
+    gap: 12px;
+    padding-top: 10px;
+  }
+  .wordmark {
+    --tile-w: 34px;
+    padding: 6px 10px;
+  }
+  .banner {
+    padding-top: 8px;
+    padding-bottom: 10px;
+  }
+  .bot-says {
+    padding: 8px 14px;
+  }
+  .sheet {
+    padding: 16px 18px 18px;
+  }
+  .sheet-grid {
+    gap: 12px 16px;
+  }
+  .card {
+    width: 132px;
+  }
+  .token {
+    width: 54px;
+    height: 54px;
+  }
+  .hint {
+    margin-bottom: 8px;
+  }
+  .adders {
+    margin-top: 8px;
+  }
+  .send-dock {
+    margin-top: 14px;
+  }
+  .slab.primary {
+    padding: 12px 20px;
+  }
+  .slab.huge {
+    padding: 18px 20px;
+  }
+  .versus {
+    margin-bottom: 10px;
+  }
+  .face {
+    height: 48px;
+  }
+}
+/* Телефон: напис і зв'язок в один рядок, табло 2 × 2 дрібніше, банер в один рядок,
+   прев'ю карти наказу (лише прикраса) сховане, інші сигнали в один рядок */
+@media (max-width: 759px) {
+  .topbar {
+    flex-direction: row;
+    justify-content: space-between;
+  }
+  .link-state {
+    font-size: 0; /* лише ліхтарик; текст лишається для зчитувача */
+    gap: 0;
+    padding: 8px;
+  }
+  .wordmark {
+    --tile-w: 28px;
+    gap: 2px;
+    padding: 5px 8px;
+  }
+  .scores {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px 10px;
+  }
+  .medal {
+    width: 36px;
+    height: 36px;
+    font-size: 1.05rem;
+  }
+  .score .bar {
+    flex: 1;
+    width: auto;
+    padding: 5px 8px 5px 18px;
+    font-size: 0.92rem;
+  }
+  .banner:not(.win) {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px 10px;
+    padding: 8px 12px 10px;
+    text-align: left;
+  }
+  .banner h2 {
+    font-size: 1.5rem;
+  }
+  .banner .detail {
+    display: none; /* «Clearing 3», «Daylight again» — те саме пише бот у підказці нижче */
+  }
+  .phase {
+    margin: 0;
+    gap: 2px;
+    font-size: 0.8rem;
+  }
+  .bot-says {
+    font-size: 0.95rem;
+  }
+  .card-stage {
+    display: none;
+  }
+  .adders {
+    gap: 6px;
+  }
+  .chip {
+    gap: 4px;
+    padding: 4px 9px 4px 4px;
+    font-size: 0.88rem;
+  }
+  .chip i {
+    width: 22px;
+    height: 22px;
+  }
+  .swords .hint {
+    font-size: 0.88rem;
+  }
+  .swords .faces {
+    grid-template-columns: repeat(8, 1fr);
+    gap: 4px;
+  }
+  .swords .face {
+    height: 40px;
+    font-size: 1.4rem;
+  }
+  .tray {
+    padding: 12px 10px 10px;
+  }
+  .die {
+    width: 76px;
+    height: 76px;
+  }
+  .tray-status {
+    margin-top: 8px;
+    font-size: 0.9rem;
+  }
+  .others h2 {
+    font-size: 1rem;
+  }
+  .others-row .danger,
+  .others-row .wide {
+    grid-column: auto;
+  }
+}
+@media (max-height: 920px) and (min-width: 760px) {
+  .app {
+    gap: 10px;
+    padding-top: 10px;
+  }
+  .sheet {
+    padding: 16px 28px 18px;
+  }
+  .sheet-grid {
+    grid-template-columns: 150px 1fr;
+    column-gap: 28px;
+  }
+  .card {
+    width: 140px;
+  }
+  .tray {
+    padding: 14px 12px 10px;
+  }
+  .tray-dice {
+    gap: 28px;
+  }
+  .die {
+    width: 84px;
+    height: 84px;
+  }
+  .tray-status {
+    margin-top: 8px;
+  }
+  .swords .face {
+    height: 40px;
   }
 }
 

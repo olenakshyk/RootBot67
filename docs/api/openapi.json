@@ -1,0 +1,577 @@
+{
+  "components": {
+    "schemas": {
+      "BattleOut": {
+        "properties": {
+          "clearing": {
+            "title": "Clearing",
+            "type": "integer"
+          },
+          "defender": {
+            "$ref": "#/components/schemas/Faction"
+          },
+          "rolls": {
+            "anyOf": [
+              {
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "integer"
+                  }
+                ],
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rolls"
+          }
+        },
+        "required": [
+          "clearing",
+          "defender",
+          "rolls"
+        ],
+        "title": "BattleOut",
+        "type": "object"
+      },
+      "DiceIn": {
+        "properties": {
+          "rolls": {
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "integer"
+              }
+            ],
+            "title": "Rolls",
+            "type": "array"
+          },
+          "vagabond_swords": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Vagabond Swords"
+          }
+        },
+        "required": [
+          "rolls"
+        ],
+        "title": "DiceIn",
+        "type": "object"
+      },
+      "Faction": {
+        "enum": [
+          "marquise_bot",
+          "eyrie",
+          "alliance",
+          "vagabond",
+          "riverfolk",
+          "lizards"
+        ],
+        "title": "Faction",
+        "type": "string"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "title": "Detail",
+            "type": "array"
+          }
+        },
+        "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "MetaOut": {
+        "description": "Довідники для застосунку: у JS лишаються лише назви, кольори й значки.",
+        "properties": {
+          "craft_symbols": {
+            "items": {
+              "$ref": "#/components/schemas/Suit"
+            },
+            "title": "Craft Symbols",
+            "type": "array"
+          },
+          "die_max": {
+            "title": "Die Max",
+            "type": "integer"
+          },
+          "factions": {
+            "items": {
+              "$ref": "#/components/schemas/Faction"
+            },
+            "title": "Factions",
+            "type": "array"
+          },
+          "max_craft_cost": {
+            "title": "Max Craft Cost",
+            "type": "integer"
+          },
+          "suits": {
+            "items": {
+              "$ref": "#/components/schemas/Suit"
+            },
+            "title": "Suits",
+            "type": "array"
+          }
+        },
+        "required": [
+          "suits",
+          "craft_symbols",
+          "max_craft_cost",
+          "factions",
+          "die_max"
+        ],
+        "title": "MetaOut",
+        "type": "object"
+      },
+      "NoticeOut": {
+        "properties": {
+          "clearings": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Clearings",
+            "type": "array"
+          },
+          "kind": {
+            "const": "birdsong",
+            "title": "Kind",
+            "type": "string"
+          },
+          "points": {
+            "title": "Points",
+            "type": "integer"
+          },
+          "seconds": {
+            "title": "Seconds",
+            "type": "number"
+          }
+        },
+        "required": [
+          "kind",
+          "points",
+          "clearings",
+          "seconds"
+        ],
+        "title": "NoticeOut",
+        "type": "object"
+      },
+      "OrderCardIn": {
+        "properties": {
+          "craft_cost": {
+            "items": {
+              "$ref": "#/components/schemas/Suit"
+            },
+            "title": "Craft Cost",
+            "type": "array"
+          },
+          "suit": {
+            "$ref": "#/components/schemas/Suit"
+          }
+        },
+        "required": [
+          "suit"
+        ],
+        "title": "OrderCardIn",
+        "type": "object"
+      },
+      "Phase": {
+        "description": "Фаза ходу бота; значення йдуть застосунку як є.",
+        "enum": [
+          "birdsong",
+          "daylight",
+          "evening"
+        ],
+        "title": "Phase",
+        "type": "string"
+      },
+      "StateOut": {
+        "properties": {
+          "battle": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BattleOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cards_left": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cards Left"
+          },
+          "day_again": {
+            "title": "Day Again",
+            "type": "boolean"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "game_over": {
+            "title": "Game Over",
+            "type": "boolean"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "notice": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NoticeOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "phase": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Phase"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "scores": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Scores",
+            "type": "object"
+          },
+          "step": {
+            "title": "Step",
+            "type": "string"
+          },
+          "stuck_on": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stuck On"
+          },
+          "waiting_for": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WaitingFor"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "winner": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Faction"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "step",
+          "waiting_for",
+          "scores",
+          "message",
+          "error",
+          "phase",
+          "day_again",
+          "stuck_on",
+          "game_over",
+          "battle",
+          "winner",
+          "notice",
+          "cards_left"
+        ],
+        "title": "StateOut",
+        "type": "object"
+      },
+      "Suit": {
+        "enum": [
+          "fox",
+          "rabbit",
+          "mouse",
+          "bird",
+          "any"
+        ],
+        "title": "Suit",
+        "type": "string"
+      },
+      "ValidationError": {
+        "properties": {
+          "ctx": {
+            "title": "Context",
+            "type": "object"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "title": "Location",
+            "type": "array"
+          },
+          "msg": {
+            "title": "Message",
+            "type": "string"
+          },
+          "type": {
+            "title": "Error Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError",
+        "type": "object"
+      },
+      "WaitingFor": {
+        "description": "Чого бот чекає від людини; значення йдуть застосунку як є.",
+        "enum": [
+          "your_turn",
+          "order_card",
+          "dice",
+          "new_game"
+        ],
+        "title": "WaitingFor",
+        "type": "string"
+      }
+    }
+  },
+  "info": {
+    "title": "RootBot operator API",
+    "version": "1"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/meta": {
+      "get": {
+        "operationId": "meta_meta_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MetaOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Meta"
+      }
+    },
+    "/signals/card-given": {
+      "post": {
+        "operationId": "card_given_signals_card_given_post",
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Card Given"
+      }
+    },
+    "/signals/dice": {
+      "post": {
+        "operationId": "dice_signals_dice_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DiceIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Dice"
+      }
+    },
+    "/signals/end-game": {
+      "post": {
+        "operationId": "end_game_signals_end_game_post",
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "End Game"
+      }
+    },
+    "/signals/new-game": {
+      "post": {
+        "operationId": "new_game_signals_new_game_post",
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "New Game"
+      }
+    },
+    "/signals/order-card": {
+      "post": {
+        "operationId": "order_card_signals_order_card_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OrderCardIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Order Card"
+      }
+    },
+    "/signals/your-turn": {
+      "post": {
+        "operationId": "your_turn_signals_your_turn_post",
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Your Turn"
+      }
+    },
+    "/state": {
+      "get": {
+        "operationId": "state_state_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StateOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "State"
+      }
+    }
+  }
+}

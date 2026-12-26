@@ -1,13 +1,15 @@
 // Застосунок оператора (ADR 0006, #26): Preact + htm, без збірки.
-// Раз на секунду питає GET /state і показує екран за станом бота:
-//   waiting_for = "your_turn"  -> хід людей (або допомога після збою, якщо є error);
-//   waiting_for = "order_card" -> карта наказу;   waiting_for = "dice" -> бій (кубики кидає застосунок);
-//   waiting_for = null         -> бот ходить (або готується / кінець гри).
+// Раз на секунду питає GET /state і показує екран за полями стану (step — лише підпис):
+//   game_over                  -> кінець гри, «Play again»;   notice -> повідомлення бота;
+//   waiting_for = "order_card" -> карта наказу;   waiting_for = "dice" -> бій;
+//   waiting_for = "your_turn"  -> stuck_on: доробити крок руками; phase: зняти втрати після боїв;
+//                                 error: хід перервано; інакше хід людей;
+//   waiting_for = null         -> бот ходить (або готується).
 // Шляхи API: docs/requirements/operator-server.md -> HTTP API.
 
 import { render } from "preact";
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
-import { signal, useBotState } from "./api.js";
+import { signal, useBotState, useMeta } from "./api.js";
 import { DiceForm } from "./dice.js";
 import { startForest } from "./forest.js";
 import { setSkyTime } from "./sky.js";
@@ -18,9 +20,10 @@ import {
   Connecting,
   EndGameDialog,
   GameOver,
+  LossesRemoval,
   NeedsHelp,
   OtherSignals,
-  phaseOf,
+  PHASE_NAME,
   PlayersTurn,
   Starting,
 } from "./screens.js";
@@ -31,12 +34,15 @@ const TOAST_MS = 3500;
 
 function viewOf(state) {
   if (!state) return "connecting";
-  if (state.step === "game over") return "game_over";
+  if (state.game_over) return "game_over";
   if (state.notice?.kind === "birdsong") return "notice";
   if (state.waiting_for === "order_card") return "order_card";
   if (state.waiting_for === "dice") return "dice";
-  if (state.waiting_for === "your_turn") return state.error ? "help" : "players";
-  if (state.step === "starting") return "starting";
+  if (state.waiting_for === "your_turn") {
+    if (state.stuck_on || state.error) return "help"; // доробити крок або хід перервано
+    return state.phase ? "losses" : "players";
+  }
+  if (state.step === "starting") return "starting"; // BotStatus за замовчуванням: Orchestrator ще не почав
   return "moving";
 }
 
@@ -88,7 +94,7 @@ function useToast() {
   return [toast, show];
 }
 
-function Main({ view, state, sender, botRef }) {
+function Main({ view, state, meta, sender, botRef }) {
   switch (view) {
     case "connecting":
       return html`<${Connecting} />`;
@@ -96,12 +102,14 @@ function Main({ view, state, sender, botRef }) {
       return html`<${Starting} />`;
     case "players":
       return html`<${PlayersTurn} sender=${sender} />`;
+    case "losses":
+      return html`<${LossesRemoval} sender=${sender} />`;
     case "notice":
       return html`<${BirdsongNotice} notice=${state.notice} />`;
     case "order_card":
-      return html`<${OrderCardForm} sender=${sender} botRef=${botRef} cardsLeft=${state.cards_left ?? null} />`;
+      return html`<${OrderCardForm} meta=${meta} sender=${sender} botRef=${botRef} />`;
     case "dice":
-      return html`<${DiceForm} battle=${state.battle} sender=${sender} />`;
+      return html`<${DiceForm} battle=${state.battle} meta=${meta} sender=${sender} />`;
     case "help":
       return html`<${NeedsHelp} state=${state} sender=${sender} />`;
     case "game_over":
@@ -114,10 +122,11 @@ function Main({ view, state, sender, botRef }) {
 // Пора доби на небі: фаза ходу бота; хід людей, підготовка й кінець гри — ніч
 const PHASE_TIME = { Birdsong: "morning", Daylight: "day", Evening: "evening" };
 
+const phaseOf = (state) => PHASE_NAME[state.phase] ?? null;
+
 function timeOf(view, state) {
-  if (view === "order_card" || view === "dice") return "day";
-  if (view === "moving" || view === "notice" || (view === "help" && state.step !== "turn aborted"))
-    return PHASE_TIME[phaseOf(state.step)] ?? "night";
+  if (view === "order_card" || view === "dice" || view === "losses") return "day";
+  if (view === "moving" || view === "notice" || view === "help") return PHASE_TIME[phaseOf(state)] ?? "night";
   return "night";
 }
 
@@ -129,10 +138,12 @@ function bannerOf(view, state) {
       return { title: "Getting ready" };
     case "players":
       return { title: "Players' turn" };
+    case "losses":
+      return { title: "Battle losses", phase: "Daylight" };
     case "notice":
       return { title: "Birdsong", phase: "Birdsong" };
     case "order_card":
-      return { title: "Order card", detail: dayAgain(state) ? "Daylight again" : null, phase: "Daylight" };
+      return { title: "Order card", detail: state.day_again ? "Daylight again" : null, phase: "Daylight" };
     case "dice":
       return {
         title: "Battle",
@@ -140,21 +151,19 @@ function bannerOf(view, state) {
         phase: "Daylight",
       };
     case "help":
-      return state.step === "turn aborted"
-        ? { title: "Turn stopped", alarm: true }
-        : { title: "Needs a hand", phase: phaseOf(state.step), alarm: true };
+      return state.stuck_on
+        ? { title: "Needs a hand", phase: phaseOf(state), alarm: true }
+        : { title: "Turn stopped", alarm: true };
     case "game_over":
       return state.winner ? { title: `${factionName(state.winner)} wins!`, win: true } : { title: "Game over" };
     default:
-      return { title: "Bot's turn", phase: phaseOf(state.step) };
+      return { title: "Bot's turn", phase: phaseOf(state) };
   }
 }
 
-// День заново (RepeatDay): попередня карта наказу була без вартості крафту
-const dayAgain = (state) => state.step.includes("no craft cost");
-
 function instructionOf(view, state) {
-  if (view === "order_card" && dayAgain(state)) {
+  // day_again: попередня карта наказу була без вартості крафту (RepeatDay)
+  if (view === "order_card" && state.day_again) {
     const left = state.cards_left;
     const count = left == null ? "" : ` (${left} ${left === 1 ? "card" : "cards"} left)`;
     return html`That card had no crafting cost, so Daylight starts again. Reveal the <b>next</b> card in the
@@ -162,15 +171,20 @@ function instructionOf(view, state) {
   }
   if (view === "order_card")
     return html`Reveal the <b>leftmost</b> card in the Schedule of Orders and mark it here: suit and crafting cost.`;
-  if (view === "dice")
-    return state.battle
-      ? `The bot attacks in clearing ${state.battle.clearing}. Roll the dice here: the result goes to the bot.`
-      : "Roll the dice here: the result goes to the bot.";
+  if (view === "dice") {
+    const where = state.battle ? `The bot attacks in clearing ${state.battle.clearing}. ` : "";
+    return state.battle?.rolls
+      ? `${where}The bot has rolled the dice: show the roll here.`
+      : `${where}Roll both battle dice and enter what they show.`;
+  }
+  if (view === "losses")
+    return "The bot has removed its own losses. Remove yours from every battle, then let the bot carry on.";
   return null;
 }
 
 function App() {
   const { state, offline } = useBotState();
+  const meta = useMeta();
   const [toast, showToast] = useToast();
   const sender = useSender(state, offline, showToast);
   const [ending, setEnding] = useState(false);
@@ -214,7 +228,7 @@ function App() {
       </div>
 
       <main class="sheet torn">
-        <${Main} key=${view} view=${view} state=${state} sender=${sender} botRef=${botRef} />
+        <${Main} key=${view} view=${view} state=${state} meta=${meta} sender=${sender} botRef=${botRef} />
       </main>
     </div>
 
