@@ -132,14 +132,15 @@ class Scanner:
         """Жадібно ще не використані пози, що додають найбільше непокритого, поки є що додати."""
         left = uncovered
         rest = [p for p in self.poses if p.name not in self._used]
+        seen = {p.name: left.polygon(p.sees) for p in rest}  # растеризувати раз на позу
         chosen: list[ScanPose] = []
         while rest and left.area():
-            gain = {p.name: (left & left.polygon(p.sees)).area() for p in rest}
+            gain = {p.name: (left & seen[p.name]).area() for p in rest}
             best = max(rest, key=lambda p: gain[p.name])
             if gain[best.name] == 0:
                 break
             chosen.append(best)
-            left = left - left.polygon(best.sees)
+            left = left - seen[best.name]
             rest.remove(best)
         return chosen
 
