@@ -49,6 +49,7 @@ START_GRACE_S = 0.5  # рух, який так і не показав «руха
 CLEAR_WAIT_S = 2.0  # після clean_error чекаємо, поки код помилки в звітах стане 0
 
 COLLISION_SENSITIVITY_MAX = 5  # шкала контролера 0..5
+STRAIGHT_UP_TOLERANCE = 0.5  # мм і градуси: шум між двома читаннями пози
 
 
 class ArmError(RuntimeError):
@@ -71,8 +72,22 @@ class BelowFloorError(ArmError):
     """Рух вів би кінець руки нижче robot.floor_z_mm: відхилено до руху."""
 
 
-def check_floor(pose: list[float], floor_z_mm: float | None, name: str) -> None:
-    """BelowFloorError, якщо z пози нижче підлоги (None - підлоги ще немає)."""
+def is_straight_up(start: list[float], end: list[float]) -> bool:
+    """Чи рух start -> end лише вгору: x, y й орієнтація ті самі (180 і -180 градусів - одне)."""
+    shift = [abs(end[i] - start[i]) for i in (0, 1)]
+    turn = [abs((end[i] - start[i] + 180) % 360 - 180) for i in (3, 4, 5)]
+    return end[2] > start[2] and max(shift + turn) <= STRAIGHT_UP_TOLERANCE
+
+
+def check_floor(
+    pose: list[float], floor_z_mm: float | None, name: str, start: list[float] | None = None
+) -> None:
+    """BelowFloorError, якщо z пози нижче підлоги (None - підлоги ще немає).
+
+    start - звідки рух: рука, що вже нижче підлоги (після freedrive), може їхати прямо вгору, навіть
+    якщо ціль ще нижче підлоги. Убік чи з поворотом - ні: пальці дряпали б дошку."""
+    if start is not None and is_straight_up(start, pose):
+        return
     if floor_z_mm is not None and pose[2] < floor_z_mm:
         raise BelowFloorError(
             f"{name}: z {pose[2]:.1f} mm is below the floor {floor_z_mm:.1f} mm "
@@ -163,7 +178,7 @@ class MockArm:
         return list(self._pose)
 
     def move_pose(self, pose: list[float], speed_mm_s: float | None = None) -> None:
-        check_floor(pose, self.floor_z_mm, "move_pose")
+        check_floor(pose, self.floor_z_mm, "move_pose", start=self._pose)
         log.info(f"MockArm: move_pose {[round(p, 1) for p in pose]}")
         self._pose = list(pose)
 
@@ -297,7 +312,7 @@ class XArm:
         """Лінійний рух кінця руки (set_position); швидкість за замовчуванням linear_speed_mm_s."""
         if len(pose) != 6:
             raise ValueError(f"expected x, y, z, roll, pitch, yaw, got {len(pose)} values")
-        check_floor(pose, self.floor_z_mm, "move_pose")
+        check_floor(pose, self.floor_z_mm, "move_pose", start=self.tcp_pose())
         speed = speed_mm_s or self.linear_speed_mm_s
         log.info(f"XArm: move_pose {[round(p, 1) for p in pose]} at {speed} mm/s")
         x, y, z, roll, pitch, yaw = pose

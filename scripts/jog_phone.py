@@ -22,8 +22,6 @@ from rootbot.robot.arm import MockArm, create_arm
 from rootbot.robot.gripper import MockGripper, create_gripper
 from rootbot.robot.jog import JogSession
 
-PORT = 8001  # 8000 - API застосунку оператора
-
 
 def main() -> None:
     ap = argparse.ArgumentParser(
@@ -31,13 +29,15 @@ def main() -> None:
     )
     ap.add_argument("--config", type=Path, help="config file instead of config/default.yaml")
     ap.add_argument("--mock", action="store_true", help="no hardware: MockArm and MockGripper")
-    ap.add_argument("--port", type=int, default=PORT)
+    ap.add_argument("--port", type=int, help="default: robot.jog.port")
     ap.add_argument("--code", help="6-digit access code to reuse (the link stays the same)")
     a = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 
     cfg = load_config(a.config)
     r = cfg["robot"]
+    jog = r["jog"]
+    port = a.port or jog["port"]
     if a.mock:  # підлога з config, щоб і на моку її перевіряти
         arm = MockArm(lift_mm=r["lift_mm"], floor_z_mm=r["floor_z_mm"])
     else:
@@ -47,16 +47,18 @@ def main() -> None:
         arm,
         gripper,
         speed_mm_s=r["debug_speed_mm_s"],
-        points_file=ROOT / r["jog_points_file"],
+        points_file=ROOT / jog["points_file"],
+        steps=[(mm, deg) for mm, deg in jog["steps"]],
+        safe_mm=r["heights_mm"]["safe"],
     )
-    app, token = create_app(session, token=a.code)
+    app, token = create_app(session, jog["max_wrong_codes"], token=a.code)
     try:
         with gripper:
             print(
-                f"\n  On the phone (same Wi-Fi): http://{lan_ip()}:{a.port}/?k={token}\n",
+                f"\n  On the phone (same Wi-Fi): http://{lan_ip()}:{port}/?k={token}\n",
                 flush=True,
             )
-            uvicorn.run(app, host="0.0.0.0", port=a.port, log_level="warning")
+            uvicorn.run(app, host="0.0.0.0", port=port, log_level="warning")
     finally:
         arm.stop()  # рука могла рухатися, коли сервер закрили
         arm.close()

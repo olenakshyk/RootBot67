@@ -288,11 +288,36 @@ def test_move_joints_ending_below_floor_is_refused_before_moving():
     assert api.angles[0] == 30.0
 
 
-def test_lift_is_never_refused_by_floor():
+@pytest.mark.parametrize("lift_mm", [10, 50])  # ціль ще нижче підлоги 25 і вже вище
+def test_lift_is_never_refused_by_floor(lift_mm):
     api = FakeAPI()
-    api.pose[2] = 10.0  # вже нижче підлоги (напр. підлогу задали пізніше): лише вгору
-    xarm(api, floor_z_mm=25.0).lift()
-    assert api.pose[2] == 60.0
+    api.pose[2] = 10.0  # вже нижче підлоги (після freedrive): лише вгору
+    xarm(api, floor_z_mm=25.0, lift_mm=lift_mm).lift()
+    assert api.pose[2] == 10.0 + lift_mm
+
+
+@pytest.mark.parametrize(
+    "pose, allowed",
+    [
+        ([400, 0, 11, 180, 0, 90], True),
+        ([400, 0, 11, -180, 0, 90], True),  # той самий кут
+        ([400, 0, 10, 180, 0, 90], False),
+        ([400, 0, 9, 180, 0, 90], False),
+        ([405, 0, 11, 180, 0, 90], False),  # убік нижче підлоги - дряпає дошку
+        ([400, 0, 11, 180, 0, 95], False),
+        ([405, 0, 25, 180, 0, 90], True),
+    ],
+)
+def test_below_the_floor_only_straight_up_is_allowed(pose, allowed):
+    arm = MockArm()
+    arm.move_pose([400, 0, 10, 180, 0, 90])
+    arm.floor_z_mm = 25.0
+    if allowed:
+        arm.move_pose(pose)
+        assert arm.tcp_pose() == pose
+    else:
+        with pytest.raises(BelowFloorError):
+            arm.move_pose(pose)
 
 
 def test_mock_arm_has_the_floor_too():

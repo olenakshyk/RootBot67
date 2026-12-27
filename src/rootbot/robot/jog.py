@@ -29,12 +29,6 @@ from rootbot.robot.gripper import Gripper, GripperStepTooSmall
 
 log = logging.getLogger(__name__)
 
-STEPS = {
-    "1": (1.0, 1.0),
-    "2": (5.0, 5.0),
-    "3": (20.0, 15.0),
-    "4": (50.0, 30.0),
-}  # кнопка кроку -> (мм, °)
 MOVES = {  # кнопка руху -> (індекс у позі x, y, z, roll, pitch, yaw; знак)
     "w": (0, +1),
     "s": (0, -1),
@@ -75,12 +69,17 @@ class JogSession:
         gripper: Gripper,
         speed_mm_s: float,
         points_file: Path,
+        steps: list[tuple[float, float]],
+        safe_mm: float,
     ) -> None:
+        """steps - кнопки кроку (мм, °), на старті друга; safe_mm - безпечна висота над підлогою."""
         self.arm = arm
         self.gripper = gripper
         self.speed_mm_s = speed_mm_s
         self.points_file = points_file
-        self.step_mm, self.step_deg = STEPS["2"]
+        self.steps = steps
+        self.safe_mm = safe_mm
+        self.set_step(min(1, len(steps) - 1))
         self.message = "ready"
         self.stopped = False
         self.freedrive = False
@@ -144,17 +143,24 @@ class JogSession:
         self.message = f"{len(targets)} targets set"
         return self.state()
 
-    def go_target(self, index: int, clearance_mm: float) -> dict:
+    def go_target(self, index: int) -> dict:
         """Над ціллю номер index (0, 1, ...) на безпечній висоті."""
         if not 0 <= index < len(self.targets):
             raise JogRefused(f"no target {index}")
         t = self.targets[index]
-        return self.run(self.go_above, t.x, t.y, clearance_mm)
+        return self.run(self.go_above, t.x, t.y)
+
+    def safe_height(self) -> dict:
+        """Прямо вгору до безпечної висоти; x, y ті самі."""
+        x, y = self.arm.tcp_pose()[:2]
+        return self.run(self.go_above, x, y)
 
     def state(self) -> dict:
         return {
             "pose": [round(v, 1) for v in self.arm.tcp_pose()],
             "floor": self.arm.floor_z_mm,
+            "safe_mm": self.safe_mm,
+            "steps_mm": [mm for mm, _ in self.steps],
             "step_mm": self.step_mm,
             "step_deg": self.step_deg,
             "gripper": self.gripper_position,
@@ -177,28 +183,30 @@ class JogSession:
         return f"pose {fmt(pose)}  step {self.step_mm:g} mm / {self.step_deg:g} deg"
 
     def move(self, key: str) -> str:
-        """Один крок кнопкою руху (MOVES) на поточний крок (STEPS)."""
+        """Один крок кнопкою руху (MOVES) на поточний крок (set_step)."""
         index, sign = MOVES[key]
         step = self.step_deg if index >= 3 else self.step_mm
         target = self.arm.tcp_pose()
         target[index] += sign * step
         return self.move_to(target)
 
-    def set_step(self, key: str) -> str:
-        self.step_mm, self.step_deg = STEPS[key]
-        return self.status()
+    def set_step(self, index: int) -> None:
+        """Крок номер index (0, 1, ...) з robot.jog.steps."""
+        if not 0 <= index < len(self.steps):
+            raise JogRefused(f"no step {index}")
+        self.step_mm, self.step_deg = self.steps[index]
 
     def move_to(self, target: list[float]) -> str:
         self.arm.move_pose(target, self.speed_mm_s)
         return self.status()
 
-    def go_above(self, x: float, y: float, clearance_mm: float) -> str:
+    def go_above(self, x: float, y: float) -> str:
         """Над точкою x, y на безпечній висоті: спершу вгору (якщо нижче), далі лише по x, y.
-        Безпечна висота - підлога + clearance_mm (без підлоги - поточна висота, лише не нижче).
+        Безпечна висота - підлога + safe_mm (без підлоги - поточна висота, лише не нижче).
         Орієнтація інструмента та сама."""
         pose = self.arm.tcp_pose()
         floor = self.arm.floor_z_mm
-        safe_z = max(pose[2], floor + clearance_mm) if floor is not None else pose[2]
+        safe_z = max(pose[2], floor + self.safe_mm) if floor is not None else pose[2]
         if safe_z > pose[2]:
             up = self.move_to([*pose[:2], safe_z, *pose[3:]])
             if up.startswith("refused"):
