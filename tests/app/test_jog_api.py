@@ -5,7 +5,7 @@ import threading
 import pytest
 from fastapi.testclient import TestClient
 
-from rootbot.app.jog_api import MAX_WRONG_CODES, create_app
+from rootbot.app.jog_api import create_app
 from rootbot.robot.arm import MockArm
 from rootbot.robot.gripper import MockGripper
 from rootbot.robot.jog import JogRefused, JogSession
@@ -13,12 +13,19 @@ from rootbot.robot.jog import JogRefused, JogSession
 
 @pytest.fixture
 def session(tmp_path):
-    return JogSession(MockArm(), MockGripper(), speed_mm_s=50, points_file=tmp_path / "p.yaml")
+    return JogSession(
+        MockArm(),
+        MockGripper(),
+        speed_mm_s=50,
+        points_file=tmp_path / "p.yaml",
+        steps=[(1, 1), (5, 5), (20, 15), (50, 30)],
+        safe_mm=80,
+    )
 
 
 @pytest.fixture
 def client(session):
-    app, _ = create_app(session, token="123456")
+    app, _ = create_app(session, 5, token="123456")
     return TestClient(app)
 
 
@@ -38,16 +45,17 @@ def test_wrong_or_missing_code_is_refused(client, session):
 
 
 def test_random_code_has_six_digits(session):
-    _, token = create_app(session)
+    _, token = create_app(session, 5)
     assert len(token) == 6 and token.isdigit()
 
 
 def test_move_step_and_state(client):
-    post(client, "step/3")
+    post(client, "step/2")
     r = post(client, "move/f")
     assert r.status_code == 200
     assert r.json()["pose"][:3] == [300, 0, 280]
-    assert r.json()["step_mm"] == 20
+    assert r.json()["step_mm"] == 20 and r.json()["steps_mm"] == [1, 5, 20, 50]
+    assert post(client, "step/4").status_code == 409
 
 
 def test_unknown_move(client):
@@ -135,7 +143,7 @@ def test_target_goes_up_first_then_across_at_safe_height(client, session):
     )
     assert r.json()["targets"][1]["label"] == "c2" and moves == []  # задати цілі - не рух
     post(client, "go_target/1")
-    assert moves == [[215, 125, 330], [215, -445, 330]]
+    assert moves == [[215, 125, 360], [215, -445, 360]]
 
 
 def test_go_without_target(client):
@@ -143,7 +151,7 @@ def test_go_without_target(client):
 
 
 def test_50_mm_step(client):
-    post(client, "step/4")
+    post(client, "step/3")
     assert post(client, "move/w").json()["pose"][0] == 350
 
 
@@ -167,9 +175,15 @@ def test_too_small_gripper_step_is_refused_not_a_stop(client, session):
     assert r.json()["stopped"] is False
 
 
+def test_old_tab_with_one_old_code_does_not_block_stop(client):
+    for _ in range(20):
+        assert client.get("/api/state?k=000000").status_code == 403
+    assert post(client, "stop").json()["stopped"] is True
+
+
 def test_too_many_wrong_codes_block_the_address(client):
-    for _ in range(MAX_WRONG_CODES):
-        assert post(client, "move/w", k="000000").status_code == 403
+    for n in range(5):
+        assert post(client, "move/w", k=f"00000{n}").status_code == 403
     assert post(client, "move/w").status_code == 429  # навіть з правильним кодом
     assert client.get("/api/state?k=123456").status_code == 429
 
@@ -177,4 +191,4 @@ def test_too_many_wrong_codes_block_the_address(client):
 def test_safe_height_goes_straight_up(client, session):
     session.arm.floor_z_mm = 280
     session.arm.move_pose([400, 10, 285, 180, 0, 90])
-    assert post(client, "safe_height").json()["pose"] == [400, 10, 330, 180, 0, 90]
+    assert post(client, "safe_height").json()["pose"] == [400, 10, 360, 180, 0, 90]

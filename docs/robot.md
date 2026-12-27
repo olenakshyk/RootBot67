@@ -13,8 +13,9 @@
 | Підключення | Ethernet до контролера (control box), статичний IP |
 | SDK | [`xarm-python-sdk`](https://github.com/xArm-Developer/xArm-Python-SDK), Python 3.10+ |
 
-Перед першим запуском перевірити в xArm Studio: версію прошивки, налаштовані TCP-офсет і вагу захвату,
-безпечні межі (safety boundary).
+Перед першим запуском перевірити в xArm Studio версію прошивки. TCP-офсет і вагу захвату
+(`robot.tcp_offset`, `robot.tcp_load` у `config/local.yaml`), collision sensitivity і віртуальні стіни
+(`robot.workspace_mm`) `XArm` задає контролеру сам при кожному старті, у пам'ять контролера не зберігає.
 
 ## Що робот має вміти
 
@@ -97,7 +98,7 @@ set_position`, працює з `with`; позиція скрізь **0.0..1.0**,
 
 ```text
 src/rootbot/robot/
-├── arm.py         # Arm (протокол: home(), lift(), stop()), MockArm (рухи в лог), XArm (через SDK; заплановано)
+├── arm.py         # Arm (протокол: home(), lift(), stop()), MockArm (рухи в лог), XArm (через SDK)
 ├── gripper.py     # Gripper (протокол), MockGripper, UFactoryGripper (SDK); create_gripper за config
 ├── transforms.py  # перетворення поз і точок (камера ↔ фланець ↔ база ↔ дошка)
 ├── hand_eye.py    # (заплановано) hand-eye калібрування: поза камери в базі з пози фланця
@@ -120,7 +121,7 @@ src/rootbot/robot/
 1. **Бібліотека поз.** `scripts/explore_scan_poses.py`: руку ставлять у позу, з якої камера бачить дошку,
    скрипт пробує зсуви й нахили навколо неї (`camera.explore`), для кожної знаходить дошку на кадрі й лишає
    до `keep` найкорисніших. Результат у `camera.scan_poses_file` (`config/calibration/scan_poses.yaml`,
-   не в git): кути суглобів, видимий чотирикутник дошки в мм, галявини, видимі цілком. Перша поза початкова.
+   у git): кути суглобів, видимий чотирикутник дошки в мм, галявини, видимі цілком. Перша поза початкова.
 2. **Огляд.** `scan()` знімає лише з початкової пози. Далі детектор каже, що ще переглянути (`RecheckRequest`),
    а `Scanner` сам обирає пози з бібліотеки за `request.reasons` (`RecheckReason`):
    - `NOT_VISIBLE`: жадібно пози, чиї чотирикутники найбільше перекривають `request.uncovered`;
@@ -143,7 +144,7 @@ src/rootbot/robot/
 
 `scripts/jog_phone.py`: пульт на телефоні (або в браузері ноутбука): кроки по X/Y/Z і поворот,
 гріппер, STOP / Resume, freedrive, збереження точок. Рука ніколи не опускається нижче підлоги
-`robot.floor_z_mm`. Потрібен для калібрування й налагодження. Логіка й стан пульта — `robot/jog.py`
+`robot.floor_z_mm`; якщо вона вже нижче (після freedrive), дозволено лише прямо вгору. Потрібен для калібрування й налагодження. Логіка й стан пульта — `robot/jog.py`
 (`JogSession`), HTTP — `app/jog_api.py`, щоб `robot/` не залежав від вебсервера.
 
 ## Огляд і уточнення камерою
