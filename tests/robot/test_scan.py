@@ -79,7 +79,7 @@ def test_board_scan_is_one_frame_from_the_start_pose():
     assert names(arm) == ["start"]
     assert s.camera.shots == [POSES[0].joints]  # кадр після руху, а не до
     # поза руки в мить знімка: з неї Detector рахує позу дошки
-    assert frames[0].arm_pose_in_base.to_xyz_rpy()[:3] == pytest.approx((300, 0, 400))
+    assert frames[0].arm_in_base.to_xyz_rpy()[:3] == pytest.approx((300, 0, 400))
 
 
 def test_not_visible_greedily_covers_the_uncovered_part():

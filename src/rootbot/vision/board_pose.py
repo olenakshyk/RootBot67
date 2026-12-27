@@ -3,7 +3,7 @@
 BoardPoseEstimator — поза з одного кадру: пари точок «піксель кадру ↔ точка дошки» (BoardHomography)
 + параметри камери + поза руки в мить знімка -> поза дошки в системі основи:
 
-    board_in_base = arm_pose_in_base @ camera_in_arm @ board_in_camera  # board_in_camera: solvePnP
+    board_in_base = arm_in_base @ camera_in_arm @ board_in_camera  # board_in_camera: solvePnP
 
 «arm» — фланець руки (docs/decisions/0008-camera-pose-from-flange.md).
 
@@ -33,27 +33,27 @@ class BoardPoseEstimator:
         self,
         camera_matrix: npt.NDArray[np.float64],
         dist_coeffs: npt.NDArray[np.float64],
-        image_size_px: tuple[int, int],
+        resolution: tuple[int, int],
         camera_in_arm: Pose,
         *,
         max_reprojection_px: float,
     ) -> None:
         self.camera_matrix = camera_matrix  # 3x3: fx, fy (фокус, px), cx, cy (центр кадру, px)
         self.dist_coeffs = dist_coeffs  # викривлення лінзи (k1, k2, p1, p2, k3), як в OpenCV
-        self.image_size_px = image_size_px  # кадр, для якого калібрували камеру: ширина, висота
+        self.resolution = resolution  # кадр, для якого калібрували камеру: ширина, висота
         self.camera_in_arm = camera_in_arm  # кріплення камери: камера в системі фланця
         self.max_reprojection_px = max_reprojection_px
 
-    def estimate(self, view: BoardHomography, arm_pose_in_base: Pose | None) -> Pose | None:
+    def estimate(self, view: BoardHomography, arm_in_base: Pose | None) -> Pose | None:
         """board_in_base з одного кадру або None: поза руки невідома, кадр іншого розміру,
         замало точок або знайдена поза промахується повз точки кадру більше
         за max_reprojection_px."""
-        if arm_pose_in_base is None:
+        if arm_in_base is None:
             return None
-        if view.frame_size != self.image_size_px:
+        if view.frame_size != self.resolution:
             log.warning(
                 f"board pose: frame {view.frame_size} differs from the calibrated "
-                f"{self.image_size_px}, pose skipped"
+                f"{self.resolution}, pose skipped"
             )
             return None
         if len(view.frame_points_px) < 4:
@@ -79,32 +79,37 @@ class BoardPoseEstimator:
         m[:3, :3] = rotation
         m[:3, 3] = tvec.ravel()
         board_in_camera = Pose(m)
-        return arm_pose_in_base @ self.camera_in_arm @ board_in_camera
+        return arm_in_base @ self.camera_in_arm @ board_in_camera
 
 
 def get_final_pose_estimation(
     poses: list[Pose], board_size_mm: tuple[float, float], max_spread_mm: float
-) -> tuple[Pose | None, float]:
-    """Пози дошки з кадрів одного огляду -> одна поза й розкид (мм).
+) -> Pose | None:
+    """Пози дошки з кадрів одного огляду -> одна поза.
 
     Розбіжність двох поз міряємо там, де вона важить для руки: на 4 кутах дошки (найбільший
     зсув кута, мм) — так поворот і зсув зводяться до одного числа. Кадри, чиї кути далі за
-    max_spread_mm від медіани, відкидаються; решта усереднюється (зсув — середнє, поворот —
-    найближча матриця повороту до середньої). Розкид — найбільший зсув кута залишених від
-    результату. Якщо поз немає або відкинуто більше половини — (None, inf).
+    max_spread_mm від медіани, відкидаються; з двох кадрів медіана — їхня середина, тож їх
+    порівнюємо між собою: далі за max_spread_mm — відкидаються обидва. Решта усереднюється
+    (зсув — середнє, поворот — найближча матриця повороту до середньої). Розкид — найбільший
+    зсув кута залишених від результату, іде в лог. Якщо поз немає або відкинуто більше половини —
+    None.
     """
     if not poses:
-        return None, float("inf")
+        return None
     w, h = board_size_mm
     corners = [(0.0, 0.0, 0.0), (w, 0.0, 0.0), (w, h, 0.0), (0.0, h, 0.0)]
     points = np.array([[p.apply(*c) for c in corners] for p in poses])  # поза × кут × xyz
-    median = np.median(points, axis=0)
-    off = np.linalg.norm(points - median, axis=2).max(axis=1)  # найбільший зсув кута, мм
+    if len(poses) == 2:
+        off = np.full(2, np.linalg.norm(points[0] - points[1], axis=1).max())
+    else:
+        median = np.median(points, axis=0)
+        off = np.linalg.norm(points - median, axis=2).max(axis=1)  # найбільший зсув кута, мм
     keep = off <= max_spread_mm
     kept = [p for p, k in zip(poses, keep, strict=True) if k]
     if len(kept) * 2 < len(poses):
         log.warning(f"board pose: no agreement between frames (corner offsets {off.round(1)} mm)")
-        return None, float("inf")
+        return None
     if len(kept) < len(poses):
         log.info(f"board pose: {len(poses) - len(kept)}/{len(poses)} frames dropped as outliers")
     u, _, vt = np.linalg.svd(sum(p.rotation for p in kept))
@@ -115,7 +120,8 @@ def get_final_pose_estimation(
     fused = Pose(m)
     fused_points = np.array([fused.apply(*c) for c in corners])
     spread = float(np.linalg.norm(points[keep] - fused_points, axis=2).max())
-    return fused, spread
+    log.info(f"board pose from {len(poses)} frames, spread {spread:.1f} mm")
+    return fused
 
 
 def create_board_pose_estimator(cfg: dict) -> BoardPoseEstimator | None:
@@ -132,7 +138,7 @@ def create_board_pose_estimator(cfg: dict) -> BoardPoseEstimator | None:
     return BoardPoseEstimator(
         np.array(camera["camera_matrix"], dtype=np.float64),
         np.array(camera["dist_coeffs"], dtype=np.float64),
-        tuple(camera["image_size_px"]),
+        tuple(camera["resolution"]),
         Pose.from_xyz_rpy(*mount["xyz_mm"], *mount["rpy_deg"]),
         max_reprojection_px=cfg["vision"]["board_pose"]["max_reprojection_px"],
     )

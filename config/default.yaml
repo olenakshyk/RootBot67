@@ -65,7 +65,7 @@ camera:
   fps: 8                     # 1920x1080 color is at most 8 fps over USB 2 (1280x720: 15)
   warmup_frames: 30          # frames dropped after start while auto exposure settles
   timeout_ms: 5000           # no frame this long -> error
-  intrinsics_file: config/calibration/camera.yaml   # camera_matrix, dist_coeffs, image_size_px
+  intrinsics_file: config/calibration/camera.yaml   # camera_matrix, dist_coeffs, resolution
   mount_file: config/calibration/camera_mount.yaml  # camera_in_arm: camera in the flange frame (ADR 0008)
   pipewire:                  # source: pipewire (GStreamer pipewiresrc); no exposure / white balance control
     node: null               # PipeWire node name (pw-cli info <id>); null = find it (it depends on the USB port)
@@ -135,7 +135,8 @@ vision:
   board_pose:                # vision/board_pose.py: where the board is in the robot base frame, every scan
     # no camera.intrinsics_file or camera.mount_file -> the board pose is unknown
     max_reprojection_px: 3   # found pose misses the frame points by more on average -> frame skipped
-    max_spread_mm: 5         # a frame whose board corners are farther than this from the median is dropped
+    max_spread_mm: 5         # a frame whose board corners are farther than this from the median is dropped;
+                             # two frames are compared with each other and both dropped if farther apart
 
 game:
   dice: manual               # manual: the operator enters each roll in the app | automated: the robot throws real dice (planned)
