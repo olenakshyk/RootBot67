@@ -46,8 +46,9 @@ STOPPED_POLLS = 20
 # Очікування руху (_wait_motion): стан і кількість команд беруться з потоку звітів SDK, без запитів
 POLL_S = 0.05  # як часто дивимося на стан; Ctrl+C спрацьовує не пізніше
 START_GRACE_S = 0.5  # рух, який так і не показав «рухаюсь», вважаємо завершеним після цього часу
-MOVE_TIMEOUT_S = 120.0  # довше рух не чекаємо: ArmError
 CLEAR_WAIT_S = 2.0  # після clean_error чекаємо, поки код помилки в звітах стане 0
+
+COLLISION_SENSITIVITY_MAX = 5  # шкала контролера 0..5
 
 
 class ArmError(RuntimeError):
@@ -173,6 +174,15 @@ class XArm:
     Кожна команда SDK повертає код; ненульовий — ArmError з кодом помилки контролера.
     home_joints None — додому не їздити (поза ще не навчена): краще стояти, ніж їхати навмання.
     lift(): прямий рух кінця руки вгору (set_position, лінійно), не вище max_z_mm.
+    move_timeout_s — скільки чекати кінця руху; довше — ArmError, а не вічне очікування.
+
+    При старті задає контролеру налаштування з конфігу (None — лишити, як у контролері):
+    tcp_offset — точка інструмента від фланця [x, y, z (мм), roll, pitch, yaw (градуси)];
+    tcp_load — вага (кг) і центр мас (мм від фланця) захвату з камерою;
+    collision_sensitivity — 0..5 (0 вимикає виявлення зіткнень);
+    walls_mm — віртуальні стіни (safety boundary): кінець руки не виходить за {x, y, z: [min, max]}.
+    У пам'ять контролера не зберігаються (save_conf не викликається): після перезавантаження
+    контролера їх знову задає код.
     """
 
     def __init__(
@@ -186,10 +196,15 @@ class XArm:
         lift_acc_mm_s2: float,
         max_z_mm: float,
         home_speed_deg_s: float,
+        move_timeout_s: float,
         home_joints: list[float] | None = None,
         linear_speed_mm_s: float = 50,
         floor_z_mm: float | None = None,
         clear_error: bool = False,
+        tcp_offset: list[float] | None = None,
+        tcp_load: dict | None = None,
+        collision_sensitivity: int | None = None,
+        walls_mm: dict[str, list[float]] | None = None,
     ) -> None:
         self.api = api
         self.linear_speed_mm_s = linear_speed_mm_s
@@ -201,6 +216,7 @@ class XArm:
         self.lift_acc_mm_s2 = lift_acc_mm_s2
         self.max_z_mm = max_z_mm
         self.home_speed_deg_s = home_speed_deg_s
+        self.move_timeout_s = move_timeout_s
         self.home_joints = home_joints
         if api.error_code and clear_error:
             log.warning(f"XArm: clearing controller error {describe_error(api.error_code)}")
@@ -210,6 +226,7 @@ class XArm:
                 f"xArm controller error {describe_error(api.error_code)}: "
                 "clear it in xArm Studio and retry"
             )
+        self._configure(tcp_offset, tcp_load, collision_sensitivity, walls_mm)
         self._call("motion_enable", enable=True)
         self._set_mode(MODE_POSITION)
 
@@ -235,7 +252,7 @@ class XArm:
         return float(self.api.tcp_load[0])
 
     def move_joints(self, joints: list[float], speed_deg_s: float | None = None) -> None:
-        """Рух у кути суглобів (градуси); повертається, коли рука стала."""
+        """Рух у кути суглобів (градуси); повертається, коли рука стала (ArmError за тайм-аутом)."""
         if len(joints) != JOINTS:
             raise ValueError(f"expected {JOINTS} joint angles, got {len(joints)}")
         if self.floor_z_mm is not None:
@@ -326,7 +343,7 @@ class XArm:
         """Чекає, поки надісланий рух закінчиться: рука не в стані «рухаюсь» і черга команд порожня.
 
         Пауза (стан 3) і короткий стан 5 - чекаємо далі.
-        Помилка контролера, зупинка (E-stop, stop()) чи MOVE_TIMEOUT_S - ArmError.
+        Помилка контролера, зупинка (E-stop, stop()) чи robot.move_timeout_s - ArmError.
         Ctrl+C (KeyboardInterrupt) нічого тут не ловить, він іде до викликача.
         """
         start = time.monotonic()
@@ -350,8 +367,41 @@ class XArm:
             elif state not in (STATE_PAUSED, STATE_STOPPED):
                 if (started or elapsed >= START_GRACE_S) and api.cmd_num == 0:
                     return
-            if elapsed >= MOVE_TIMEOUT_S:
-                raise ArmError(f"xArm {name}: not finished after {MOVE_TIMEOUT_S:.0f} s")
+            if elapsed >= self.move_timeout_s:
+                raise ArmError(f"xArm {name}: not finished after {self.move_timeout_s} s")
+
+    def _configure(
+        self,
+        tcp_offset: list[float] | None,
+        tcp_load: dict | None,
+        collision_sensitivity: int | None,
+        walls_mm: dict[str, list[float]] | None,
+    ) -> None:
+        """Налаштування контролера з конфігу; set_state(0) після них робить _set_mode."""
+        if tcp_offset is not None:
+            if len(tcp_offset) != 6:
+                raise ValueError(f"robot.tcp_offset: expected 6 values, got {len(tcp_offset)}")
+            log.info(f"XArm: TCP offset {tcp_offset}")
+            self._call("set_tcp_offset", list(tcp_offset), is_radian=False)
+        if tcp_load is not None:
+            weight, center = tcp_load["weight_kg"], list(tcp_load["center_mm"])
+            log.info(f"XArm: TCP load {weight} kg at {center} mm")
+            self._call("set_tcp_load", weight, center)
+        if collision_sensitivity is not None:
+            if not 0 <= collision_sensitivity <= COLLISION_SENSITIVITY_MAX:
+                raise ValueError(
+                    f"robot.collision_sensitivity: expected 0..{COLLISION_SENSITIVITY_MAX}, "
+                    f"got {collision_sensitivity}"
+                )
+            log.info(f"XArm: collision sensitivity {collision_sensitivity}")
+            self._call("set_collision_sensitivity", collision_sensitivity)
+        if walls_mm is not None:
+            (x_min, x_max), (y_min, y_max), (z_min, z_max) = (walls_mm[k] for k in "xyz")
+            log.info(
+                f"XArm: virtual walls x {x_min}..{x_max}, y {y_min}..{y_max}, z {z_min}..{z_max}"
+            )
+            self._call("set_reduced_tcp_boundary", [x_max, x_min, y_max, y_min, z_max, z_min])
+            self._call("set_fence_mode", True)
 
     def _clear_error(self) -> None:
         """clean_error + clean_warn; error_code приходить з потоку звітів із запізненням,
@@ -412,11 +462,19 @@ def create_arm(cfg: dict, clear_error: bool = False) -> Arm:
             lift_acc_mm_s2=r["acc_mm_s2"],
             max_z_mm=r["workspace_mm"]["z"][1],
             home_speed_deg_s=r["home_speed_deg_s"],
+            move_timeout_s=r["move_timeout_s"],
             home_joints=r.get("home_joints_deg"),
             linear_speed_mm_s=r["speed_mm_s"],
             floor_z_mm=r.get("floor_z_mm"),
             clear_error=clear_error,
+            tcp_offset=r.get("tcp_offset"),
+            tcp_load=r.get("tcp_load"),
+            collision_sensitivity=r.get("collision_sensitivity"),
+            walls_mm=r["workspace_mm"] if r.get("virtual_walls") else None,
         )
     except ArmError as e:
         api.disconnect()
         raise TemporaryError(str(e)) from e
+    except ValueError as e:
+        api.disconnect()
+        raise FatalError(str(e)) from e

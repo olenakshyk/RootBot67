@@ -15,6 +15,12 @@ robot:
   joint_speed_deg_s: 20      # joint motions (taught poses: scan, home)
   debug_joint_speed_deg_s: 10  # scripts/check_arm.py and first runs of new motion code
   joint_acc_deg_s2: 200
+  move_timeout_s: 60         # a joint motion not finished this long -> ArmError (the controller hung)
+  # Set on the controller at every start (null = keep what the controller has); not saved in it
+  tcp_offset: null           # tool point from the flange [x, y, z, roll, pitch, yaw] (mm, deg); set in config/local.yaml
+  tcp_load: null             # gripper + camera: {weight_kg: ..., center_mm: [x, y, z]} from the flange; set in config/local.yaml
+  collision_sensitivity: 3   # 0..5; 0 disables collision detection, the vendor advises at least 3
+  virtual_walls: true        # controller safety boundary = robot.workspace_mm (the arm stops at it, even if code is wrong)
   home_joints_deg: null      # 7 joint angles (deg) of the home pose; null = arm.home() stays in place - TBD
   # Safe stop (docs/hardware-and-safety.md): Ctrl+C / fatal error - stop in place;
   # failed step - lift only; end of turn / game - lift, then home slowly
@@ -30,32 +36,28 @@ robot:
     grasp: 8                 # TBD: depends on piece height and gripper
     release: 2
   # Floor: the tool (TCP z) never goes below this, in any motion; the board must never be scratched.
-  # Set in config/local.yaml after calibration: TCP z with the fingertips on the board + margin.
+  # Set in config/local.yaml after calibration: TCP z with the closed fingertips on the board + margin.
   floor_z_mm: null
-  # Software workspace limits in robot base frame (second layer after xArm Studio safety boundary)
+  # Workspace limits of the tool point in robot base frame: checked in code and, with
+  # robot.virtual_walls, set as the controller safety boundary
   workspace_mm:
     x: [100, 700]
     y: [-450, 450]
-    z: [-20, 400]
+    z: [-20, 750]            # scan poses are at z ~ 685 (config/calibration/scan_poses.yaml)
 
 camera:
-  source: realsense          # realsense | pipewire (same RealSense via PipeWire, Linux, works on USB 2) | folder
+  source: pipewire           # pipewire (RealSense color via PipeWire, Linux, works on USB 2) | folder
   folder: data/samples       # where to read frames from if source: folder
   resolution: [1920, 1080]
-  fps: 30
-  serial: null               # RealSense serial number, if several cameras are connected
-  exposure: null             # manual color exposure in RealSense units (null = auto); print with scripts/check_camera.py
-  white_balance: null        # manual white balance, K (null = auto)
+  fps: 8                     # 1920x1080 color is at most 8 fps over USB 2 (1280x720: 15)
   warmup_frames: 30          # frames dropped after start while auto exposure settles
-  flush_frames: 3            # frames dropped before each capture (may be from before the arm stopped)
   timeout_ms: 5000           # no frame this long -> error
   intrinsics_file: config/calibration/camera.yaml
   pipewire:                  # source: pipewire (GStreamer pipewiresrc); no exposure / white balance control
     node: null               # PipeWire node name (pw-cli info <id>); null = find it (it depends on the USB port)
     match: RealSense         # automatic search: video source whose description contains this ...
     format: YUY2             # ... and which gives this format (RealSense color; depth / IR give others)
-    fps: 8                   # 1920x1080 color is at most 8 fps over USB 2 (1280x720: 15)
-  # Scan pose library (joints + what is seen from each), written by scripts/explore_scan_poses.py, not committed;
+  # Scan pose library (joints + what is seen from each), written by scripts/explore_scan_poses.py;
   # the first pose starts every scan. No file -> the arm does not move, one frame from where it stands
   scan_poses_file: config/calibration/scan_poses.yaml
   max_rechecks: 4            # how many times the detector may ask to look again before it must answer

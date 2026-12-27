@@ -57,8 +57,10 @@ flowchart TB
 ### app — точка входу й оркестратор партії
 
 - **`main`** — запускає програму (`python -m rootbot.app.main`): читає конфігурацію, створює всі компоненти
-  і запускає `Orchestrator`. Якщо компонент не створився — зупиняється з повідомленням. При будь-якому
-  завершенні рука йде в home, а гріппер відкривається й від'єднується. Код: [`app/main.py`](../src/rootbot/app/main.py).
+  і запускає `Orchestrator`. Якщо компонент не створився — зупиняється з повідомленням. Наприкінці
+  гри рука йде в home, і лише тоді гріппер відкривається; після Ctrl+C чи помилки рука стає на місці, а гріппер
+  не відкривається ([Безпечне завершення](hardware-and-safety.md#безпечне-завершення)). Гріппер, рука й камера
+  від'єднуються завжди. Код: [`app/main.py`](../src/rootbot/app/main.py).
 - **`Orchestrator`** — веде партію: Behaviour Tree на `py_trees` ([ADR 0007](decisions/0007-behaviour-tree.md)). Чекає
   сигналів із застосунку й проводить хід — огляд → стан дошки (`vision`) → Світанок → День крок за кроком (`game`) →
   перенесення фігурок (`robot`) → Вечір → home. Невдалий крок повторює, потім чекає людину. Сам нічого не рахує й не
@@ -88,7 +90,7 @@ flowchart TB
 - **`board_detector`** — знаходить дошку й планшет бота на кадрі за їхнім малюнком: `BoardHomography` — піксель ↔ мм дошки й яку частину дошки видно ([vision.md](vision.md)). Вимоги до зору: [requirements/detector.md](requirements/detector.md). Код: [`vision/board_detector.py`](../src/rootbot/vision/board_detector.py).
 - **`board_reference`** — еталон дошки й планшета: знімок → вирівняне зображення в мм + характерні точки. Готується один раз скриптом `scripts/make_board_reference.py`. Код: [`vision/board_reference.py`](../src/rootbot/vision/board_reference.py).
 - **`geometry`** (заплановано) — рамка фігурки на кадрі → точка її основи → точка на площині дошки в мм ([calibration.md](calibration.md)). Зараз цей перехід робить `Detector` через `BoardHomography`.
-- **`camera`** — кадри для огляду: `FolderCamera` читає їх з теки на диску (`camera.source: folder`); камера RealSense — заплановано. Код: [`vision/camera.py`](../src/rootbot/vision/camera.py).
+- **`camera`** — кадри для огляду: `PipeWireCamera` бере кольоровий потік RealSense через PipeWire (`camera.source: pipewire`, працює на USB 2), `FolderCamera` читає кадри з теки на диску (`camera.source: folder`). Код: [`vision/camera.py`](../src/rootbot/vision/camera.py).
 - **`observation`** — `BoardObservation` — що `vision` повертає в `app`: кількості фігурок по галявинах (`pieces`), де стоїть кожна фігурка по фракціях (`positions`), усі зайняті точки разом із Keep (`occupied`), галявина Keep (`keep_clearing`), ПО з доріжки рахунку (`scores`, читання маркерів — заплановано), впевненість (`confidence`). Код: [`vision/observation.py`](../src/rootbot/vision/observation.py).
 
 Детектор фігурок навчається окремо в [`ml/`](ml.md) *(з'явиться з ML-PR)*; до програми доходять лише ваги в `models/`.
