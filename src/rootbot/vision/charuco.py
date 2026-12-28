@@ -14,6 +14,7 @@ import numpy as np
 import numpy.typing as npt
 import yaml
 
+from rootbot.common.errors import FatalError
 from rootbot.common.types import Pose
 from rootbot.config import ROOT
 from rootbot.vision.board_pose import solve_board_in_camera
@@ -79,6 +80,12 @@ class CharucoPoseEstimator:
 def create_charuco_board(cfg: dict) -> cv2.aruco.CharucoBoard:
     """Борда з calibration.charuco; розміри в мм, тому й поза в мм."""
     charuco = cfg["calibration"]["charuco"]
+    unset = [k for k in ("squares", "square_mm", "marker_mm", "dictionary") if charuco[k] is None]
+    if unset:
+        raise FatalError(
+            f"calibration.charuco: {', '.join(unset)} not set: measure the printed board "
+            "and set them in config/local.yaml"
+        )
     dictionary = cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, charuco["dictionary"]))
     return cv2.aruco.CharucoBoard(
         tuple(charuco["squares"]), charuco["square_mm"], charuco["marker_mm"], dictionary

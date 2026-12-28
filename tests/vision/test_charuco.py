@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 import yaml
 
+from rootbot.common.errors import FatalError
 from rootbot.common.types import Pose
 from rootbot.vision.charuco import create_charuco_board, create_charuco_pose_estimator
 
@@ -82,3 +83,9 @@ def test_pose_that_misses_the_corners_gives_none(cfg):
     cfg["calibration"]["charuco"]["max_reprojection_px"] = 0.0
     estimator = create_charuco_pose_estimator(cfg)
     assert estimator.estimate(frame_of(cfg, BOARD_IN_CAMERA)) is None
+
+
+def test_unknown_board_size_is_an_error(cfg):
+    cfg["calibration"]["charuco"]["square_mm"] = None
+    with pytest.raises(FatalError, match="square_mm not set"):
+        create_charuco_pose_estimator(cfg)
