@@ -4,9 +4,10 @@
 Запуск: scripts/jog_phone.py. Телефон у тій самій Wi-Fi, що й ноутбук, відкриває посилання з кодом.
 
 Кожен запит, крім сторінки, несе код доступу (?k=...): без нього рукою керувати не можна.
-Після MAX_WRONG_CODES невдалих спроб з однієї адреси вона заблокована до перезапуску (код із
-6 цифр інакше можна перебрати). Коли в застосунку оператора (#82) з'явиться спільний код
-доступу, пульт перейде на нього.
+Після robot.jog.max_wrong_codes різних невірних кодів з однієї адреси вона заблокована до
+перезапуску (код із 6 цифр інакше можна перебрати). Рахуємо саме різні коди: стара вкладка, що
+щосекунди опитує стан з одним старим кодом, не заблокує ні телефон, ні STOP.
+Коли в застосунку оператора (#82) з'явиться спільний код доступу, пульт перейде на нього.
 
 JogRefused -> 409 (рука не рухалася), JogFailed -> 500 (далі лише Resume).
 """
@@ -20,20 +21,20 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 
-from rootbot.robot.jog import MOVES, STEPS, JogFailed, JogRefused, JogSession, Target
+from rootbot.robot.jog import MOVES, JogFailed, JogRefused, JogSession, Target
 
 log = logging.getLogger(__name__)
 
 PAGE = Path(__file__).with_name("jog_page.html")
-SAFE_CLEARANCE_MM = 50  # «Go there» і «Safe height» їдуть на висоті підлога + це
-MAX_WRONG_CODES = 5  # стільки невдалих спроб коду з однієї адреси, далі вона заблокована
 
 
-def create_app(session: JogSession, token: str | None = None) -> tuple[FastAPI, str]:
+def create_app(
+    session: JogSession, max_wrong_codes: int, token: str | None = None
+) -> tuple[FastAPI, str]:
     """Застосунок і код доступу (випадковий, якщо не задано)."""
     token = token or f"{secrets.randbelow(10**6):06d}"
     app = FastAPI(title="RootBot arm jog")
-    wrong: dict[str, int] = {}  # адреса -> невдалі спроби коду
+    wrong: dict[str, set[str]] = {}  # адреса -> різні невірні коди з неї
 
     @app.exception_handler(JogRefused)
     def refused(request: Request, e: JogRefused) -> JSONResponse:
@@ -45,12 +46,13 @@ def create_app(session: JogSession, token: str | None = None) -> tuple[FastAPI, 
 
     def check(request: Request, k: str) -> None:
         host = request.client.host if request.client else "?"
-        if wrong.get(host, 0) >= MAX_WRONG_CODES:
+        tried = wrong.setdefault(host, set())
+        if len(tried) >= max_wrong_codes:
             raise HTTPException(429, "too many wrong codes: restart jog_phone.py")
         if not secrets.compare_digest(k, token):
-            wrong[host] = wrong.get(host, 0) + 1
-            if wrong[host] == MAX_WRONG_CODES:
-                log.warning(f"jog: {host} blocked after {MAX_WRONG_CODES} wrong codes")
+            tried.add(k)
+            if len(tried) >= max_wrong_codes:
+                log.warning(f"jog: {host} blocked after {max_wrong_codes} wrong codes")
             raise HTTPException(403, "wrong code: open the link printed by jog_phone.py")
 
     @app.get("/", response_class=HTMLResponse)
@@ -69,12 +71,10 @@ def create_app(session: JogSession, token: str | None = None) -> tuple[FastAPI, 
             raise HTTPException(400, f"unknown move {key!r}")
         return session.run(session.move, key)
 
-    @app.post("/api/step/{key}")
-    def step(key: str, request: Request, k: str = Query("")) -> dict:
+    @app.post("/api/step/{index}")
+    def step(index: int, request: Request, k: str = Query("")) -> dict:
         check(request, k)
-        if key not in STEPS:
-            raise HTTPException(400, f"unknown step {key!r}")
-        session.set_step(key)
+        session.set_step(index)
         return session.state()
 
     @app.post("/api/gripper/{value}")
@@ -86,10 +86,8 @@ def create_app(session: JogSession, token: str | None = None) -> tuple[FastAPI, 
 
     @app.post("/api/safe_height")
     def safe_height(request: Request, k: str = Query("")) -> dict:
-        """Прямо вгору до безпечної висоти (підлога + SAFE_CLEARANCE_MM); x, y ті самі."""
         check(request, k)
-        x, y = session.arm.tcp_pose()[:2]
-        return session.run(session.go_above, x, y, SAFE_CLEARANCE_MM)
+        return session.safe_height()
 
     @app.post("/api/tool_down")
     def tool_down(request: Request, k: str = Query("")) -> dict:
@@ -113,7 +111,7 @@ def create_app(session: JogSession, token: str | None = None) -> tuple[FastAPI, 
     @app.post("/api/go_target/{index}")
     def go_target(index: int, request: Request, k: str = Query("")) -> dict:
         check(request, k)
-        return session.go_target(index, SAFE_CLEARANCE_MM)
+        return session.go_target(index)
 
     @app.post("/api/stop")
     def stop(request: Request, k: str = Query("")) -> dict:

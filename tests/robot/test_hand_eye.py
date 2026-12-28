@@ -30,9 +30,9 @@ ARM_POSES = [
 ]
 
 
-def sample(arm_pose_in_base: Pose) -> HandEyeSample:
-    board_in_camera = (arm_pose_in_base @ CAMERA_IN_ARM).inverse() @ BOARD_IN_BASE
-    return HandEyeSample(arm_pose_in_base, board_in_camera)
+def sample(arm_in_base: Pose) -> HandEyeSample:
+    board_in_camera = (arm_in_base @ CAMERA_IN_ARM).inverse() @ BOARD_IN_BASE
+    return HandEyeSample(arm_in_base, board_in_camera)
 
 
 def test_finds_the_camera_mount():
@@ -70,7 +70,7 @@ def test_saved_shots_are_read_back_without_those_where_the_board_is_not_found(tm
 
     assert len(samples) == 2
     for found, i in zip(samples, (0, 2), strict=True):
-        np.testing.assert_allclose(found.arm_pose_in_base.matrix, poses[i].matrix, atol=1e-9)
+        np.testing.assert_allclose(found.arm_in_base.matrix, poses[i].matrix, atol=1e-9)
         assert found.board_in_camera is boards[i]
 
 

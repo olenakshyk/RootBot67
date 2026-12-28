@@ -20,9 +20,6 @@ pip install -e ".[dev,vision]"
 # Усе разом (камера + робот):
 pip install -e ".[dev,vision,robot]"
 
-# + камера RealSense (pyrealsense2 є лише для Python <= 3.14):
-pip install -e ".[dev,vision,robot,camera]"
-
 # Модель фігурок YOLO (vision.piece_model.type: yolo, тягне torch):
 pip install -e ".[ml-model]"
 

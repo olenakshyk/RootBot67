@@ -31,7 +31,7 @@ class CharucoPoseEstimator:
         board: cv2.aruco.CharucoBoard,
         camera_matrix: npt.NDArray[np.float64],
         dist_coeffs: npt.NDArray[np.float64],
-        image_size_px: tuple[int, int],
+        resolution: tuple[int, int],
         *,
         min_corners: int,
         max_reprojection_px: float,
@@ -40,7 +40,7 @@ class CharucoPoseEstimator:
         self.detector = cv2.aruco.CharucoDetector(board)
         self.camera_matrix = camera_matrix  # 3x3: fx, fy (фокус, px), cx, cy (центр кадру, px)
         self.dist_coeffs = dist_coeffs  # викривлення лінзи (k1, k2, p1, p2, k3), як в OpenCV
-        self.image_size_px = image_size_px  # кадр, для якого калібрували камеру: ширина, висота
+        self.resolution = resolution  # кадр, для якого калібрували камеру: ширина, висота
         self.min_corners = min_corners
         self.max_reprojection_px = max_reprojection_px
 
@@ -48,10 +48,10 @@ class CharucoPoseEstimator:
         """board_in_camera або None: кадр іншого розміру, видно менше за min_corners кутів
         або знайдена поза промахується повз кути в середньому більше за max_reprojection_px."""
         height, width = frame.shape[:2]
-        if (width, height) != self.image_size_px:
+        if (width, height) != self.resolution:
             log.warning(
                 f"charuco: frame {(width, height)} differs from the calibrated "
-                f"{self.image_size_px}, frame skipped"
+                f"{self.resolution}, frame skipped"
             )
             return None
         corners, ids, _, _ = self.detector.detectBoard(frame)
@@ -100,7 +100,7 @@ def create_charuco_pose_estimator(cfg: dict) -> CharucoPoseEstimator:
         create_charuco_board(cfg),
         np.array(camera["camera_matrix"], dtype=np.float64),
         np.array(camera["dist_coeffs"], dtype=np.float64),
-        tuple(camera["image_size_px"]),
+        tuple(camera["resolution"]),
         min_corners=charuco["min_corners"],
         max_reprojection_px=charuco["max_reprojection_px"],
     )

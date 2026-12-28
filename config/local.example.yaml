@@ -6,14 +6,12 @@
 robot:
   ip: "192.168.1.xxx"        # xArm controller IP (sticker on the control box or xArm Studio)
   # mock: true               # no arm: motions are only logged
+  # tcp_offset: [0, 0, 0, 0, 0, 0]               # gripper tool point from the flange (mm, deg)
+  # tcp_load: {weight_kg: 0.0, center_mm: [0, 0, 0]}  # gripper + camera weight and center of mass
 
 camera:
-  # source: pipewire         # RealSense via PipeWire (Linux): works on USB 2, needs no pyrealsense2
   # source: folder           # no camera: frames from camera.folder
   # folder: data/samples
-  # serial: "000000000000"   # RealSense serial number, only if several cameras are connected
-  # exposure: 156            # fixed exposure and white balance (printed by scripts/check_camera.py);
-  # white_balance: 4600      # without them the camera adjusts itself and frames from different poses differ
 
 # logging:
 #   level: debug             # also saves every scan frame next to the log

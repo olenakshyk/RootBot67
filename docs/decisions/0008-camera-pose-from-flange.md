@@ -14,10 +14,10 @@
 ## Рішення
 
 Кріплення камери зберігаємо **відносно фланця**: `camera_in_arm` (поза камери в системі фланця; «arm» у назвах
-поз — це фланець). Рука віддає для кадру позу **фланця** в системі основи: `arm_pose_in_base`. Тоді
+поз — це фланець). Рука віддає для кадру позу **фланця** в системі основи: `arm_in_base`. Тоді
 
 ```
-board_in_base = arm_pose_in_base @ camera_in_arm @ board_in_camera      # board_in_camera — з solvePnP
+board_in_base = arm_in_base @ camera_in_arm @ board_in_camera      # board_in_camera — з solvePnP
 ```
 
 TCP лишається тільки для руху: куди підвести кінчик схвату.

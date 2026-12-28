@@ -91,6 +91,9 @@ class StuckArm:
     def stop(self) -> None:
         raise RuntimeError("arm stuck")
 
+    def close(self) -> None:
+        pass
+
 
 @pytest.mark.parametrize("action", ["home", "stop"])
 def test_arm_failure_at_exit_is_reported(action):
@@ -153,6 +156,35 @@ def test_unexpected_error_stops_the_arm_in_place(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError, match="bug"):
         main_mod.main(["--config", str(_config(tmp_path))])
     assert arm.calls == ["stop"]
+
+
+def test_main_closes_arm_and_camera_at_exit(tmp_path, monkeypatch):
+    closed = []
+
+    def recording(create, what):
+        def create_and_record(cfg):
+            device = create(cfg)
+            monkeypatch.setattr(device, "close", lambda: closed.append(what))
+            return device
+
+        return create_and_record
+
+    monkeypatch.setattr(main_mod, "create_arm", recording(main_mod.create_arm, "arm"))
+    monkeypatch.setattr(main_mod, "create_camera", recording(main_mod.create_camera, "camera"))
+    monkeypatch.setattr(main_mod, "create_operator_server", _server_with_end_game)
+
+    assert main_mod.main(["--config", str(_config(tmp_path))]) == 0
+    assert closed == ["arm", "camera"]
+
+
+def test_close_failure_at_exit_is_reported():
+    server = OperatorServer(die_max=6)
+
+    def broken() -> None:
+        raise RuntimeError("socket gone")
+
+    main_mod.close_or_report("arm", broken, server)
+    assert server.current_state().error == "arm close failed: socket gone"
 
 
 class RecordingGripper:

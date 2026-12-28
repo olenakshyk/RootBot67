@@ -42,6 +42,26 @@ class FakeAPI:
         self.calls.append(("set_state", state))
         return self._code("set_state")
 
+    def set_tcp_offset(self, offset, is_radian):
+        self.calls.append(("set_tcp_offset", offset))
+        return self._code("set_tcp_offset")
+
+    def set_tcp_load(self, weight, center_of_gravity):
+        self.calls.append(("set_tcp_load", weight, center_of_gravity))
+        return self._code("set_tcp_load")
+
+    def set_collision_sensitivity(self, value):
+        self.calls.append(("set_collision_sensitivity", value))
+        return self._code("set_collision_sensitivity")
+
+    def set_reduced_tcp_boundary(self, boundary):
+        self.calls.append(("set_reduced_tcp_boundary", boundary))
+        return self._code("set_reduced_tcp_boundary")
+
+    def set_fence_mode(self, on):
+        self.calls.append(("set_fence_mode", on))
+        return self._code("set_fence_mode")
+
     def get_servo_angle(self, is_radian):
         return self._code("get_servo_angle"), self.angles + [0.0]  # SDK дає ще й 8-й
 
@@ -93,7 +113,8 @@ def fast_wait(monkeypatch):
 
 def xarm(api, **kw):
     lift = dict(lift_mm=50, lift_speed_mm_s=30, lift_acc_mm_s2=500, max_z_mm=400)
-    return XArm(api, speed_deg_s=20, acc_deg_s2=200, home_speed_deg_s=10, **(lift | kw))
+    kw = lift | {"move_timeout_s": 60} | kw
+    return XArm(api, speed_deg_s=20, acc_deg_s2=200, home_speed_deg_s=10, **kw)
 
 
 def motions(api):
@@ -104,6 +125,32 @@ def test_enables_motion_in_position_mode():
     api = FakeAPI()
     xarm(api)
     assert api.calls == [("motion_enable", True), ("set_mode", 0), ("set_state", 0)]
+
+
+def test_controller_settings_at_start_before_motion():
+    api = FakeAPI()
+    xarm(
+        api,
+        tcp_offset=[0, 0, 172, 0, 0, 0],
+        tcp_load={"weight_kg": 0.82, "center_mm": [0, 0, 60]},
+        collision_sensitivity=3,
+        walls_mm={"x": [100, 700], "y": [-450, 450], "z": [-20, 750]},
+    )
+    assert api.calls == [
+        ("set_tcp_offset", [0, 0, 172, 0, 0, 0]),
+        ("set_tcp_load", 0.82, [0, 0, 60]),
+        ("set_collision_sensitivity", 3),
+        ("set_reduced_tcp_boundary", [700, 100, 450, -450, 750, -20]),  # max, min по кожній осі
+        ("set_fence_mode", True),
+        ("motion_enable", True),
+        ("set_mode", 0),
+        ("set_state", 0),
+    ]
+
+
+def test_failed_controller_setting_is_error():
+    with pytest.raises(ArmError, match="set_fence_mode failed"):
+        xarm(FakeAPI(fail={"set_fence_mode"}), walls_mm={"x": [0, 1], "y": [0, 1], "z": [0, 1]})
 
 
 def test_controller_error_at_start():
@@ -175,14 +222,13 @@ def test_ctrl_c_during_move_reaches_the_caller(monkeypatch):
 @pytest.mark.parametrize(
     "api, match, timeout",
     [
-        (MovingAPI([1, 4]), "move_joints: the arm stopped \\(state 4\\)", 120),
-        (MovingAPI([1] + [5] * 20), "stopped \\(state 5\\)", 120),
+        (MovingAPI([1, 4]), "move_joints: the arm stopped \\(state 4\\)", 60),
+        (MovingAPI([1] + [5] * 20), "stopped \\(state 5\\)", 60),
         (MovingAPI([1]), "not finished", 0),
     ],
 )
-def test_move_ends_with_error_when_the_arm_stops_or_hangs(monkeypatch, api, match, timeout):
-    arm = xarm(api)
-    monkeypatch.setattr(arm_module, "MOVE_TIMEOUT_S", timeout)
+def test_move_ends_with_error_when_the_arm_stops_or_hangs(api, match, timeout):
+    arm = xarm(api, move_timeout_s=timeout)
     with pytest.raises(ArmError, match=match):
         arm.move_joints([0.0] * 7)
 
@@ -243,11 +289,36 @@ def test_move_joints_ending_below_floor_is_refused_before_moving():
     assert api.angles[0] == 30.0
 
 
-def test_lift_is_never_refused_by_floor():
+@pytest.mark.parametrize("lift_mm", [10, 50])  # ціль ще нижче підлоги 25 і вже вище
+def test_lift_is_never_refused_by_floor(lift_mm):
     api = FakeAPI()
-    api.pose[2] = 10.0  # вже нижче підлоги (напр. підлогу задали пізніше): лише вгору
-    xarm(api, floor_z_mm=25.0).lift()
-    assert api.pose[2] == 60.0
+    api.pose[2] = 10.0  # вже нижче підлоги (після freedrive): лише вгору
+    xarm(api, floor_z_mm=25.0, lift_mm=lift_mm).lift()
+    assert api.pose[2] == 10.0 + lift_mm
+
+
+@pytest.mark.parametrize(
+    "pose, allowed",
+    [
+        ([400, 0, 11, 180, 0, 90], True),
+        ([400, 0, 11, -180, 0, 90], True),  # той самий кут
+        ([400, 0, 10, 180, 0, 90], False),
+        ([400, 0, 9, 180, 0, 90], False),
+        ([405, 0, 11, 180, 0, 90], False),  # убік нижче підлоги - дряпає дошку
+        ([400, 0, 11, 180, 0, 95], False),
+        ([405, 0, 25, 180, 0, 90], True),
+    ],
+)
+def test_below_the_floor_only_straight_up_is_allowed(pose, allowed):
+    arm = MockArm()
+    arm.move_pose([400, 0, 10, 180, 0, 90])
+    arm.floor_z_mm = 25.0
+    if allowed:
+        arm.move_pose(pose)
+        assert arm.tcp_pose() == pose
+    else:
+        with pytest.raises(BelowFloorError):
+            arm.move_pose(pose)
 
 
 def test_mock_arm_has_the_floor_too():
@@ -392,6 +463,12 @@ def test_no_ik_is_error():
         xarm(FakeAPI(fail={"get_inverse_kinematics"})).inverse_kinematics([0.0] * 6)
 
 
+def test_close_disconnects():
+    api = FakeAPI()
+    xarm(api).close()
+    assert api.disconnected
+
+
 def test_mock_arm_remembers_joints():
     arm = MockArm()
     arm.move_joints(START)
@@ -407,8 +484,49 @@ def test_created_from_config(monkeypatch, no_real_arm):
     assert isinstance(arm, XArm) and arm.speed_deg_s == cfg["robot"]["joint_speed_deg_s"]
     assert arm.home_joints == START
     assert arm.lift_mm == cfg["robot"]["lift_mm"]
+    assert arm.move_timeout_s == cfg["robot"]["move_timeout_s"]
     assert arm.max_z_mm == cfg["robot"]["workspace_mm"]["z"][1]
     assert arm.home_speed_deg_s == cfg["robot"]["home_speed_deg_s"]
+
+
+def test_controller_settings_from_config(monkeypatch, no_real_arm):
+    api = FakeAPI()
+    monkeypatch.setattr(no_real_arm, "XArmAPI", lambda ip, is_radian: api)
+    cfg = load_config()
+    r = cfg["robot"]
+    r.update(mock=False, ip="192.168.1.201", tcp_offset=None, tcp_load=None)
+    r.update(collision_sensitivity=4, virtual_walls=True)
+    create_arm(cfg)
+    walls = r["workspace_mm"]
+    assert ("set_collision_sensitivity", 4) in api.calls
+    assert (
+        "set_reduced_tcp_boundary",
+        [walls["x"][1], walls["x"][0]]
+        + [walls["y"][1], walls["y"][0], walls["z"][1], walls["z"][0]],
+    ) in api.calls
+    assert not any(c[0] in ("set_tcp_offset", "set_tcp_load") for c in api.calls)
+
+
+def test_without_virtual_walls_boundary_is_left_alone(monkeypatch, no_real_arm):
+    api = FakeAPI()
+    monkeypatch.setattr(no_real_arm, "XArmAPI", lambda ip, is_radian: api)
+    cfg = load_config()
+    cfg["robot"].update(mock=False, ip="192.168.1.201", virtual_walls=False)
+    create_arm(cfg)
+    assert not any(c[0] in ("set_reduced_tcp_boundary", "set_fence_mode") for c in api.calls)
+
+
+@pytest.mark.parametrize(
+    "setting", [{"tcp_offset": [0, 0, 172]}, {"collision_sensitivity": 6}], ids=["offset", "sens"]
+)
+def test_bad_controller_setting_is_fatal_and_disconnects(monkeypatch, no_real_arm, setting):
+    api = FakeAPI()
+    monkeypatch.setattr(no_real_arm, "XArmAPI", lambda ip, is_radian: api)
+    cfg = load_config()
+    cfg["robot"].update(mock=False, ip="192.168.1.201", **setting)
+    with pytest.raises(FatalError, match=f"robot.{next(iter(setting))}"):
+        create_arm(cfg)
+    assert api.disconnected
 
 
 def test_not_connected_is_temporary(monkeypatch, no_real_arm):

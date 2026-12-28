@@ -12,8 +12,9 @@ python -m rootbot.app.main
    FatalError -> зупинка з повідомленням;
 5. завершення (docs/hardware-and-safety.md -> Безпечне завершення): кінець гри - рука
    вгору й у home; Ctrl+C чи помилка - рука зупиняється на місці (stop) і нікуди не їде,
-   далі її відводить людина (freedrive / Studio). Гріппер при будь-якому завершенні
-   відкривається (відпускає фігурку, якщо тримав) і від'єднується.
+   далі її відводить людина (freedrive / Studio). Гріппер від'єднується при будь-якому
+   завершенні, а відкривається лише після home наприкінці гри (інакше фігурка впаде там,
+   де рука стала). Далі рука й камера закриваються.
 
 Аргумент: --config <config>
 Коди виходу: 0 — нормально, 1 — фатальна помилка, 130 — Ctrl+C.
@@ -137,6 +138,11 @@ def main(argv: list[str] | None = None) -> int:
         at_home = arm is not None and arm_or_report(arm.home if finished else arm.stop, server)
         if gripper is not None:
             release_or_report(gripper, server, open_first=finished and at_home)
+        # руку — після гріппера: UFACTORY-гріппер керується через контролер руки
+        if arm is not None:
+            close_or_report("arm", arm.close, server)
+        if camera is not None:
+            close_or_report("camera", camera.close, server)
         log.info("===END===")
 
 
@@ -159,6 +165,16 @@ def arm_or_report(action: Callable[[], None], server: OperatorServer | None) -> 
             server.set_status(error=f"arm {name} failed: {e}")
         return False
     return True
+
+
+def close_or_report(what: str, close: Callable[[], None], server: OperatorServer | None) -> None:
+    """Закрити руку чи камеру наприкінці; збій лише в лозі й у статусі, як у arm_or_report."""
+    try:
+        close()
+    except Exception as e:
+        log.exception(f"{what} close failed")
+        if server is not None:
+            server.set_status(error=f"{what} close failed: {e}")
 
 
 def release_or_report(

@@ -1,16 +1,12 @@
 """Перевірка камери: кадр -> чи знаходить BoardDetector дошку, скільки її видно, які галявини.
 
-Камера та, що в конфігу (camera.source: realsense | pipewire | folder), тож без камери можна
+Камера та, що в конфігу (camera.source: pipewire | folder), тож без камери можна
 перевірити на теці з кадрами. Для кожного кадру зберігає сам кадр і накладення (контур дошки,
 галявини з мапи) у data/camera_check/<час>/ і друкує підсумок.
 
     python scripts/check_camera.py                    # 1 кадр
     python scripts/check_camera.py --frames 5         # 5 кадрів через --interval с
     python scripts/check_camera.py --live             # вікно наживо: s — зберегти кадр, q — вийти
-    python scripts/check_camera.py --save-intrinsics  # RealSense: intrinsics у camera.yaml
-
-Для RealSense ще друкує модель, USB (потрібен 3.x) і поточні експозицію й баланс білого: їх можна
-переписати в config/local.yaml (camera.exposure, camera.white_balance), щоб зафіксувати.
 """
 
 import argparse
@@ -20,14 +16,13 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-import yaml
 
 from rootbot.common.types import BoardPoint
 from rootbot.config import ROOT, load_config
 from rootbot.game.board import Board, create_board
 from rootbot.vision.board_detector import BoardDetector, BoardHomography, create_board_detector
 from rootbot.vision.board_mask import BoardMask
-from rootbot.vision.camera import Frame, PipeWireCamera, RealSenseCamera, create_camera
+from rootbot.vision.camera import Frame, PipeWireCamera, create_camera
 
 RED, YELLOW, GREEN = (0, 0, 255), (0, 255, 255), (0, 200, 0)
 
@@ -40,7 +35,6 @@ def main() -> None:
     ap.add_argument("--frames", type=int, default=1, help="how many frames to check")
     ap.add_argument("--interval", type=float, default=1.0, help="seconds between frames")
     ap.add_argument("--live", action="store_true", help="live window instead of --frames")
-    ap.add_argument("--save-intrinsics", action="store_true", help="RealSense: write camera.yaml")
     ap.add_argument("--out", type=Path, help="where to save frames (default data/camera_check/...)")
     a = ap.parse_args()
 
@@ -55,8 +49,6 @@ def main() -> None:
         print("pipewire: " + " ".join(camera.command))
 
     try:
-        if isinstance(camera, RealSenseCamera):
-            describe(camera, cfg, a.save_intrinsics)
         if a.live:
             live(camera, detector, board, cfg, out)
         else:
@@ -65,33 +57,7 @@ def main() -> None:
                     time.sleep(a.interval)
                 check(camera.capture(), i, detector, board, cfg, out)
     finally:
-        if isinstance(camera, (RealSenseCamera, PipeWireCamera)):
-            camera.close()
-
-
-def describe(camera: RealSenseCamera, cfg: dict, save_intrinsics: bool) -> None:
-    """Що за камера, USB, експозиція; за бажанням — intrinsics у файл."""
-    info = camera.info()
-    print("realsense: " + ", ".join(f"{k} {v}" for k, v in info.items()))
-    if not info.get("usb", "3").startswith("3"):
-        print("  WARNING: USB 2 — plug the camera into a USB 3 port (blue) with a USB 3 cable")
-    exposure = camera.exposure()
-    manual = cfg["camera"].get("exposure") is not None
-    print(f"  exposure {exposure['exposure']:.0f}, white balance {exposure['white_balance']:.0f}")
-    if not manual:
-        print("  (auto; to fix them, copy into config/local.yaml: camera.exposure, white_balance)")
-    intrinsics = camera.intrinsics()
-    m = intrinsics["camera_matrix"]
-    print(
-        f"  intrinsics: fx {m[0][0]:.1f}, fy {m[1][1]:.1f}, cx {m[0][2]:.1f}, cy {m[1][2]:.1f}, "
-        f"dist {intrinsics['dist_coeffs']} ({intrinsics['model']})"
-    )
-    if save_intrinsics:
-        path = ROOT / cfg["camera"]["intrinsics_file"]
-        path.parent.mkdir(parents=True, exist_ok=True)
-        data = {"source": "realsense factory", "serial": info.get("serial"), **intrinsics}
-        path.write_text(yaml.safe_dump(data, sort_keys=False))
-        print(f"  saved: {path}")
+        camera.close()
 
 
 def check(

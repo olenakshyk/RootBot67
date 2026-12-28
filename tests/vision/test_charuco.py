@@ -24,7 +24,7 @@ def cfg(tmp_path):
             {
                 "camera_matrix": K.tolist(),
                 "dist_coeffs": [0.0] * 5,
-                "image_size_px": list(FRAME),
+                "resolution": list(FRAME),
             }
         )
     )

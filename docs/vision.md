@@ -92,15 +92,15 @@ flowchart LR
 Фігурки в мм дошки рахуються з гомографії кожного кадру й від пози дошки не залежать. Поза потрібна лише
 для руки: перевести мм дошки в координати робота.
 
-**Де це в коді.** Позу дошки вже рахуємо; бракує пози руки й файлів калібрування.
+**Де це в коді.** Позу дошки рахуємо на кожному огляді; бракує лише файлів калібрування (без них поза невідома).
 
-- `robot/scan.py`: `Scanner` віддає кадри огляду як `ScanFrame(image, arm_pose_in_base)` — кадр і поза фланця
-  в мить знімка. Поки `arm_pose_in_base` завжди `None`: позу віддаватиме рука разом з рухом по позах огляду.
+- `robot/scan.py`: `Scanner` віддає кадри огляду як `ScanFrame(image, arm_in_base)` — кадр і поза фланця
+  в мить знімка (`Arm.flange_pose()`: поза TCP без TCP offset). `None` лише для кадрів з теки.
 - `vision/board_detector.py`: `BoardHomography` несе пари точок, що узгоджуються з гомографією (inliers):
   `frame_points_px` (де точка на кадрі), `board_points_px` (де вона на еталоні) і масштаб еталона `px_per_mm`.
-- `vision/board_pose.py`: `BoardPoseEstimator.estimate(view, arm_pose_in_base)` — поза дошки з одного кадру.
+- `vision/board_pose.py`: `BoardPoseEstimator.estimate(view, arm_in_base)` — поза дошки з одного кадру.
   Пари точок → `cv2.solvePnP` (метод IPPE, для плоского об'єкта) → `cv2.solvePnPRefineLM` (уточнення за всіма
-  точками) → `board_in_camera`. Далі `board_in_base = arm_pose_in_base @ camera_in_arm @ board_in_camera`
+  точками) → `board_in_camera`. Далі `board_in_base = arm_in_base @ camera_in_arm @ board_in_camera`
   ([ADR 0008](decisions/0008-camera-pose-from-flange.md)). Кадр без пози руки, іншого розміру, ніж калібрований,
   або з середньою похибкою репроєкції понад `vision.board_pose.max_reprojection_px` позу не дає.
 - Параметри камери — з `config/calibration/camera.yaml`, кріплення камери на фланці — з
@@ -112,7 +112,8 @@ flowchart LR
   `detect()` рахує її раз на огляд, `refine()` — заново, якщо додалися кадри.
 - `robot/transforms.py`: `board_point_to_pos_in_base(point, board_in_base, height_mm)` — точка дошки в мм
   на висоті над дошкою → x, y, z у системі основи робота.
-- Заплановано: `app/orchestrator.py` зберігає позу з кожного огляду, `Manipulator` бере фігурки за нею.
+- `app/orchestrator.py` зберігає позу з останнього огляду, `robot/manipulator.py` бере й ставить фігурки за нею;
+  огляд без пози — `Manipulator` відмовляється рухати руку.
 
 **Перевірки:** правильних пар не менше за `board.detector.min_inliers`; дошка лежить у площині стола (нахил ≈ 0);
 розкид пози між кадрами огляду в межах точності, інакше кадри-викиди відкидаємо або переглядаємо.

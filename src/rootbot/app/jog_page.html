@@ -71,14 +71,12 @@
   <section class="card" id="tcard" style="display:none">
     <h2>Targets</h2>
     <div id="tlist"></div>
-    <p class="hint">Go: rises to 5 cm above the floor, moves over, stops above the target. Tap twice.</p>
+    <p class="hint">Go: rises to <span class="safe-mm">-</span> mm above the floor, moves over, stops above the target. Tap twice.</p>
   </section>
 
   <section class="card">
     <h2>Step</h2>
-    <div class="seg" id="steps" style="grid-template-columns: repeat(4, 1fr)">
-      <button data-step="1">1 mm</button><button data-step="2">5 mm</button><button data-step="3">20 mm</button><button data-step="4">50 mm</button>
-    </div>
+    <div class="seg" id="steps"></div>
   </section>
 
   <section class="card">
@@ -94,7 +92,7 @@
     <div class="row" style="margin-top:8px">
       <button id="safe" class="z">⇧ Safe height</button><span></span>
     </div>
-    <p class="hint">One tap = one step. Taps while the arm moves are ignored. Safe height: straight up to 5 cm above the floor.</p>
+    <p class="hint">One tap = one step. Taps while the arm moves are ignored. Safe height: straight up to <span class="safe-mm">-</span> mm above the floor.</p>
   </section>
 
   <section class="card">
@@ -153,8 +151,13 @@ function show(s) {
       `<button class="tgo" data-i="${i}">Go</button></div>`).join("");
     document.querySelectorAll(".tgo").forEach(b => b.onclick = () => goTap(b));
   }
-  const stepKey = {1: "1", 5: "2", 20: "3", 50: "4"}[s.step_mm];
-  document.querySelectorAll("#steps button").forEach(b => b.classList.toggle("on", b.dataset.step === stepKey));
+  if (!$("steps").children.length) {
+    $("steps").style.gridTemplateColumns = `repeat(${s.steps_mm.length}, 1fr)`;
+    $("steps").innerHTML = s.steps_mm.map((mm, i) => `<button data-step="${i}">${mm} mm</button>`).join("");
+    document.querySelectorAll("#steps button").forEach(b => b.onclick = () => call(`step/${b.dataset.step}`));
+    document.querySelectorAll(".safe-mm").forEach(e => e.textContent = s.safe_mm);
+  }
+  document.querySelectorAll("#steps button").forEach((b, i) => b.classList.toggle("on", s.steps_mm[i] === s.step_mm));
   $("gpos").textContent = s.gripper == null ? "" : `(${s.gripper.toFixed(2)})`;
   $("points").innerHTML = s.points.map(p => `<li>${p.replace(/[<&]/g, "")}</li>`).join("");
   if (s.message) { msg.textContent = s.message; msg.className = s.message.startsWith("error") || s.stopped ? "err" : ""; }
@@ -164,6 +167,7 @@ async function call(path, method = "POST", query = "") {
   try {
     const r = await fetch(`/api/${path}?k=${encodeURIComponent(K)}${query}`, {method});
     const data = await r.json();
+    if (r.status === 403 || r.status === 429) clearInterval(polling);  // old link: it will not start working
     if (!r.ok) { msg.textContent = data.detail || `error ${r.status}`; msg.className = "err"; return null; }
     show(data); return data;
   } catch (e) { msg.textContent = "no connection to the laptop"; msg.className = "err"; return null; }
@@ -173,7 +177,6 @@ $("stop").onclick = () => call("stop");
 $("safe").onclick = () => call("safe_height");
 $("resume").onclick = () => call("resume");
 document.querySelectorAll("[data-move]").forEach(b => b.onclick = () => call(`move/${b.dataset.move}`));
-document.querySelectorAll("[data-step]").forEach(b => b.onclick = () => call(`step/${b.dataset.step}`));
 document.querySelectorAll("[data-grip]").forEach(b => b.onclick = () => call(`gripper/${Number(b.dataset.grip)}`));
 $("gval").oninput = () => $("gshow").textContent = Number($("gval").value).toFixed(2);
 $("gset").onclick = () => call(`gripper/${Number($("gval").value)}`);
@@ -210,7 +213,7 @@ function goTap(b) {
 }
 $("lock").onclick = () => call("freedrive", "POST", "&on=false");
 $("psave").onclick = () => { const n = $("pname").value.trim(); if (n) call(`save/${encodeURIComponent(n)}`).then(d => { if (d) $("pname").value = ""; }); };
-setInterval(() => call("state", "GET"), 1000);
+const polling = setInterval(() => call("state", "GET"), 1000);
 call("state", "GET");
 </script>
 </body>

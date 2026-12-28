@@ -2,9 +2,9 @@
 
 Борда нерухома, тому її поза в системі основи однакова для кожного знімка:
 
-    board_in_base = arm_pose_in_base @ camera_in_arm @ board_in_camera
+    board_in_base = arm_in_base @ camera_in_arm @ board_in_camera
 
-arm_pose_in_base дає рука, board_in_camera — камера (solvePnP), camera_in_arm шукаємо.
+arm_in_base дає рука, board_in_camera — камера (solvePnP), camera_in_arm шукаємо.
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ MIN_SAMPLES = 3
 class HandEyeSample:
     """Один знімок борди: поза фланця і поза борди відносно камери в ту саму мить."""
 
-    arm_pose_in_base: Pose
+    arm_in_base: Pose
     board_in_camera: Pose
 
 
@@ -48,8 +48,8 @@ def solve_camera_in_arm(samples: list[HandEyeSample], min_tilt_deg: float) -> Po
             "tilt the arm around different axes"
         )
     rotation, translation = cv2.calibrateHandEye(
-        [s.arm_pose_in_base.rotation for s in samples],
-        [s.arm_pose_in_base.translation for s in samples],
+        [s.arm_in_base.rotation for s in samples],
+        [s.arm_in_base.translation for s in samples],
         [s.board_in_camera.rotation for s in samples],
         [s.board_in_camera.translation for s in samples],
         method=cv2.CALIB_HAND_EYE_PARK,
@@ -65,8 +65,8 @@ def tilt_deg(samples: list[HandEyeSample]) -> float:
 
     Повороти лише навколо однієї осі дають 0: зсув камери вздовж цієї осі з них не визначити.
     """
-    first = samples[0].arm_pose_in_base.rotation
-    turns = [cv2.Rodrigues(first.T @ s.arm_pose_in_base.rotation)[0].ravel() for s in samples]
+    first = samples[0].arm_in_base.rotation
+    turns = [cv2.Rodrigues(first.T @ s.arm_in_base.rotation)[0].ravel() for s in samples]
     singular_values = np.linalg.svd(np.array(turns), compute_uv=False)
     return float(np.degrees(singular_values[1] / np.sqrt(len(samples))))
 
@@ -78,17 +78,17 @@ def board_spread_mm(
     в системі основи серед усіх знімків, мм."""
     w, h = board_size_mm
     corners = [(0.0, 0.0, 0.0), (w, 0.0, 0.0), (w, h, 0.0), (0.0, h, 0.0)]
-    boards = [s.arm_pose_in_base @ camera_in_arm @ s.board_in_camera for s in samples]
+    boards = [s.arm_in_base @ camera_in_arm @ s.board_in_camera for s in samples]
     points = np.array([[board.apply(*c) for c in corners] for board in boards])
     return float(np.linalg.norm(points - points.mean(axis=0), axis=2).max())
 
 
 def save_shot(
-    folder: Path, name: str, image: Frame, arm_pose_in_base: Pose, joints_deg: list[float]
+    folder: Path, name: str, image: Frame, arm_in_base: Pose, joints_deg: list[float]
 ) -> None:
     """Знімок на диск: <name>.png і <name>.yaml з позою фланця й кутами суглобів."""
     cv2.imwrite(str(folder / f"{name}.png"), image)
-    shot = {"arm_pose_in_base": _pose_to_dict(arm_pose_in_base), "joints_deg": joints_deg}
+    shot = {"arm_in_base": _pose_to_dict(arm_in_base), "joints_deg": joints_deg}
     (folder / f"{name}.yaml").write_text(yaml.safe_dump(shot, sort_keys=False))
 
 
@@ -102,9 +102,9 @@ def load_samples(
         if board_in_camera is None:
             log.warning(f"hand-eye: {path.stem} skipped, no board pose")
             continue
-        pose = yaml.safe_load(path.read_text())["arm_pose_in_base"]
-        arm_pose_in_base = Pose.from_xyz_rpy(*pose["xyz_mm"], *pose["rpy_deg"])
-        samples.append(HandEyeSample(arm_pose_in_base, board_in_camera))
+        pose = yaml.safe_load(path.read_text())["arm_in_base"]
+        arm_in_base = Pose.from_xyz_rpy(*pose["xyz_mm"], *pose["rpy_deg"])
+        samples.append(HandEyeSample(arm_in_base, board_in_camera))
     return samples
 
 

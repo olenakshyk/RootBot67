@@ -8,7 +8,7 @@
     python scripts/calibrate_hand_eye.py --from data/hand_eye/<час>    # перерахувати без руки
 
 Перед запуском: TCP payload задано в xArm Studio (інакше у freedrive рука попливе), рука біля
-аварійної кнопки, параметри камери записані (scripts/check_camera.py --save-intrinsics).
+аварійної кнопки, параметри камери записані в camera.intrinsics_file.
 """
 
 import argparse
@@ -43,7 +43,7 @@ def main() -> None:
     cfg = load_config(a.config)
     intrinsics = ROOT / cfg["camera"]["intrinsics_file"]
     if not intrinsics.exists():
-        raise SystemExit(f"no {intrinsics}: run scripts/check_camera.py --save-intrinsics first")
+        raise SystemExit(f"no {intrinsics}: write it as in config/calibration/example.yaml")
     try:
         estimator = create_charuco_pose_estimator(cfg)
     except FatalError as e:
@@ -76,17 +76,16 @@ def shoot(cfg: dict, estimator: CharucoPoseEstimator) -> Path:
             finally:
                 arm.freedrive(False)  # рука тримає позу: поза фланця й кадр з одного місця
             time.sleep(cfg["camera"]["settle_s"])
-            arm_pose_in_base, joints = arm.flange_pose(), arm.joints()
+            arm_in_base, joints = arm.flange_pose(), arm.joints()
             image = camera.capture()
             if estimator.estimate(image) is None:
                 print("  not saved: move the arm and try again")
                 continue
             taken += 1
-            save_shot(folder, f"{taken:02d}", image, arm_pose_in_base, joints)
+            save_shot(folder, f"{taken:02d}", image, arm_in_base, joints)
     finally:
-        camera_close = getattr(camera, "close", None)
-        if camera_close:
-            camera_close()
+        if camera is not None:
+            camera.close()
         arm.close()
 
 
