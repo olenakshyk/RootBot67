@@ -1,7 +1,10 @@
 """BoardMap: фігурки з огляду по галявинах і перенесення кота після вдалого руху руки."""
 
+import pytest
+
 from rootbot.app.collisions.board_map import BoardMap, create_board_map
 from rootbot.app.collisions.piece_on_map import PieceOnMap
+from rootbot.common.errors import FatalError
 from rootbot.common.types import BoardPoint, ClearingId, Faction, PieceKind
 from rootbot.game.state import BOT
 from rootbot.robot.manipulator import SUPPLY, PieceMoveTask
@@ -10,10 +13,11 @@ from rootbot.vision.observation import BoardObservation, PiecePosition
 C1, C2 = ClearingId(1), ClearingId(2)
 BOARD_MM = (570.0, 440.0)
 MATCH_MM = 15
+SIZES_MM = {kind: (16.0, 16.0) for kind in PieceKind} | {PieceKind.KEEP: (17.0, 18.0)}
 
 
 def cat(point):
-    return PieceOnMap(PieceKind.WARRIOR, point, None)
+    return PieceOnMap(PieceKind.WARRIOR, point, None, SIZES_MM[PieceKind.WARRIOR])
 
 
 def observation(positions):
@@ -30,7 +34,7 @@ def observation(positions):
 
 
 def board_map(positions=None):
-    m = BoardMap(BOARD_MM, MATCH_MM)
+    m = BoardMap(BOARD_MM, SIZES_MM, MATCH_MM)
     m.update(observation(positions or {}))
     return m
 
@@ -41,14 +45,17 @@ def centers(m):
 
 def test_update_puts_every_seen_piece_on_the_map():
     keep, bot, enemy = BoardPoint(50, 50), BoardPoint(80, 50), BoardPoint(300, 40)
-    m = BoardMap(BOARD_MM, MATCH_MM)
+    m = BoardMap(BOARD_MM, SIZES_MM, MATCH_MM)
     here = {BOT: [PiecePosition(PieceKind.KEEP, keep), PiecePosition(PieceKind.WARRIOR, bot)]}
     m.update(
         BoardObservation(
             positions={C1: here, C2: {Faction.EYRIE: [PiecePosition(PieceKind.WARRIOR, enemy)]}}
         )
     )
-    assert m.pieces_on(C1) == [PieceOnMap(PieceKind.KEEP, keep, None), cat(bot)]
+    assert m.pieces_on(C1) == [
+        PieceOnMap(PieceKind.KEEP, keep, None, SIZES_MM[PieceKind.KEEP]),
+        cat(bot),
+    ]
     assert m.pieces_on(C2) == [cat(enemy)]
     assert m.map2d.board_size_mm == BOARD_MM and centers(m) == [keep, bot, enemy]
 
@@ -117,7 +124,22 @@ def test_pieces_on_gives_a_copy():
     assert len(m.pieces_on(C1)) == 1
 
 
+def config(piece_sizes):
+    return {
+        "board": {"size_mm": [570, 440], "piece_sizes_mm": piece_sizes},
+        "vision": {"merge_mm": MATCH_MM},
+    }
+
+
 def test_board_map_from_config():
-    m = create_board_map({"board": {"size_mm": [570, 440]}, "vision": {"merge_mm": MATCH_MM}})
+    m = create_board_map(config({kind.value: list(size) for kind, size in SIZES_MM.items()}))
     assert m.map2d.board_size_mm == BOARD_MM and m.match_mm == MATCH_MM
+    assert m.piece_sizes_mm == SIZES_MM
     assert m.map2d.pieces == [] and not m.scanned(C1)
+
+
+def test_piece_kind_without_a_size_fails_at_start():
+    with pytest.raises(FatalError, match="keep"):
+        create_board_map(
+            config({kind.value: [16, 16] for kind in PieceKind if kind.value != "keep"})
+        )

@@ -17,7 +17,7 @@ from __future__ import annotations
 import logging
 
 from rootbot.app.collisions.map2d import Map2D
-from rootbot.app.collisions.piece_on_map import PieceOnMap
+from rootbot.app.collisions.piece_on_map import PieceOnMap, create_piece_sizes
 from rootbot.common.types import BoardPoint, ClearingId, PieceKind
 from rootbot.robot.manipulator import PieceMoveTask
 from rootbot.vision.observation import BoardObservation
@@ -26,9 +26,15 @@ log = logging.getLogger(__name__)
 
 
 class BoardMap:
-    def __init__(self, board_size_mm: tuple[float, float], match_mm: float) -> None:
+    def __init__(
+        self,
+        board_size_mm: tuple[float, float],
+        piece_sizes_mm: dict[PieceKind, tuple[float, float]],
+        match_mm: float,
+    ) -> None:
         self._map2d = Map2D(board_size_mm, [])  # де будь-які фігурки, з Keep
         self._on_map: dict[ClearingId, list[PieceOnMap]] = {}  # фігурки карти по галявинах
+        self.piece_sizes_mm = piece_sizes_mm  # основа кожного виду (board.piece_sizes_mm)
         # та сама фігурка в різних оглядах: точки ближче за це (vision.merge_mm)
         self.match_mm = match_mm
 
@@ -50,7 +56,7 @@ class BoardMap:
             self._on_map[c] = []
             for positions in observation.positions.get(c, {}).values():
                 for pos in positions:
-                    self._add(c, PieceOnMap(pos.kind, pos.point, None))  # поворот зір поки не дає
+                    self._add(c, self.piece_at(pos.kind, pos.point))
 
     def move(
         self, task: PieceMoveTask, source: ClearingId | None, target: ClearingId | None
@@ -61,7 +67,12 @@ class BoardMap:
         if source is not None and isinstance(task.source, BoardPoint):
             self._release(source, task.source)
         if target is not None and isinstance(task.target, BoardPoint):
-            self._add(target, PieceOnMap(PieceKind.WARRIOR, task.target, None))
+            self._add(target, self.piece_at(PieceKind.WARRIOR, task.target))
+
+    def piece_at(self, kind: PieceKind, point: BoardPoint) -> PieceOnMap:
+        """Фігурка виду kind з центром у point, з розмірами її виду; поворот невідомий (зір його
+        поки не дає). Карту не змінює."""
+        return PieceOnMap(kind, point, None, self.piece_sizes_mm[kind])
 
     def scanned(self, clearing: ClearingId) -> bool:
         """Галявину покрив хоч один огляд (побачена порожньою теж)."""
@@ -92,6 +103,9 @@ class BoardMap:
 
 
 def create_board_map(cfg: dict) -> BoardMap:
-    """Порожня BoardMap з config: розмір дошки (board.size_mm) і vision.merge_mm."""
+    """Порожня BoardMap з config: розмір дошки (board.size_mm), розміри фігурок
+    (board.piece_sizes_mm) і vision.merge_mm."""
     width, height = cfg["board"]["size_mm"]
-    return BoardMap((float(width), float(height)), cfg["vision"]["merge_mm"])
+    return BoardMap(
+        (float(width), float(height)), create_piece_sizes(cfg), cfg["vision"]["merge_mm"]
+    )

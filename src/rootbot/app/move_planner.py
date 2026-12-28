@@ -48,7 +48,6 @@ from rootbot.app.collisions.collision_service import CollisionService
 from rootbot.app.collisions.grasp_planner import GraspPlanner
 from rootbot.app.collisions.gripper_fingers import FingerGeometry, create_finger_geometry
 from rootbot.app.collisions.map2d import Map2D
-from rootbot.app.collisions.piece_on_map import PieceOnMap
 from rootbot.common.errors import FatalError, TemporaryError
 from rootbot.common.types import BoardPoint, ClearingId, PieceKind
 from rootbot.game.actions import Move, Recruit
@@ -58,8 +57,6 @@ from rootbot.robot.manipulator import SUPPLY, Location, PieceMoveTask
 from rootbot.vision.observation import BoardObservation
 
 log = logging.getLogger(__name__)
-
-SPOT_STEP_MM = 5  # крок між кандидатами на вільне місце
 
 
 class ClearingNeedsScan(TemporaryError):
@@ -88,13 +85,16 @@ class MovePlanner:
         score_track: list[BoardPoint],
         fingers: FingerGeometry,
         plan_margin_mm: float,
+        plan_spot_step_mm: float,
+        grasp_yaw_step_deg: int,
         match_mm: float,
     ) -> None:
         self.board = board
         self.board_map = board_map  # що де стоїть на дошці; веде Orchestrator, тут лише читання
         self.score_track = score_track  # клітинки доріжки рахунку 0..win_points, мм дошки
         # кінчики пальців обраного схвату й зазор для планування (robot.plan_margin_mm)
-        self.grasp = GraspPlanner(CollisionService(), fingers, plan_margin_mm)
+        self.grasp = GraspPlanner(CollisionService(), fingers, plan_margin_mm, grasp_yaw_step_deg)
+        self.plan_spot_step_mm = plan_spot_step_mm  # крок між кандидатами на вільне місце
         # та сама фігурка в різних оглядах: точки ближче за це (vision.merge_mm)
         self.match_mm = match_mm
         self.bot_positions: dict[ClearingId, list[BoardPoint]] = {}  # де коти бота
@@ -178,7 +178,7 @@ class MovePlanner:
         """Найближче до центру місце галявини, де кіт нікого не перекриває і пальці схвату
         можна опустити, нікого не зачепивши. Місця, куди ставлять фігурки цілі, теж зайняті.
 
-        Кільця пошуку йдуть від центру через SPOT_STEP_MM. За radius_mm на кільці лишаються
+        Кільця пошуку йдуть від центру через plan_spot_step_mm. За radius_mm на кільці лишаються
         точки на дошці, найближчі до центру цієї галявини (_counts_as): детектор зарахує фігурку
         там на цю галявину. Пошук закінчується на першому кільці без таких точок. Коли вільного
         місця немає й там — найменш тісне місце в колі галявини: точка, найдальша від найближчої
@@ -186,7 +186,7 @@ class MovePlanner:
         self._require_scanned(clearing)
         c = self.board[clearing]
         planned = [
-            PieceOnMap(PieceKind.WARRIOR, goal.task.target, None)
+            self.board_map.piece_at(PieceKind.WARRIOR, goal.task.target)
             for goal in self._goals
             if goal.target == clearing
         ]
@@ -194,7 +194,7 @@ class MovePlanner:
         map2d = Map2D(known.board_size_mm, known.pieces + planned)
         taken = [piece.center for piece in self.board_map.pieces_on(clearing) + planned]
         best, best_clearance = c.center, -1.0
-        for r, ring in _rings(c.center, SPOT_STEP_MM):
+        for r, ring in _rings(c.center, self.plan_spot_step_mm):
             inside = r <= c.radius_mm
             if not inside:
                 ring = [point for point in ring if self._counts_as(point, clearing)]
@@ -213,7 +213,7 @@ class MovePlanner:
 
     def _fits(self, map2d: Map2D, point: BoardPoint) -> bool:
         """Кіт у point нікого не перекриває, і є кут, під яким пальці не зачеплять сусідів."""
-        cat = PieceOnMap(PieceKind.WARRIOR, point, None)
+        cat = self.board_map.piece_at(PieceKind.WARRIOR, point)
         if cat in map2d.pieces:
             return False  # тут уже стоїть такий самий кіт; GraspPlanner узяв би його за цього
         return self.grasp.fits(map2d, cat) and self.grasp.grasp_yaw(map2d, cat) is not None
@@ -307,5 +307,7 @@ def create_move_planner(cfg: dict, board: Board, board_map: BoardMap) -> MovePla
         track,
         create_finger_geometry(cfg),
         cfg["robot"]["plan_margin_mm"],
+        cfg["robot"]["plan_spot_step_mm"],
+        cfg["robot"]["grasp_yaw_step_deg"],
         cfg["vision"]["merge_mm"],
     )

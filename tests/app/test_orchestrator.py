@@ -5,9 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from rootbot.app.collisions.board_map import BoardMap
+from rootbot.app.collisions.board_map import create_board_map
 from rootbot.app.collisions.gripper_fingers import FingerGeometry
-from rootbot.app.collisions.piece_on_map import PieceOnMap
 from rootbot.app.move_planner import MovePlanner
 from rootbot.app.operator_ui import OperatorServer, SignalRejected, WaitingFor
 from rootbot.app.orchestrator import Orchestrator
@@ -130,7 +129,7 @@ def make(observations, **game):
     board = load_board(AUTUMN)
     fakes = Fakes(observations)
     server = OperatorServer(die_max=cfg["game"]["die_max"])
-    board_map = BoardMap(tuple(cfg["board"]["size_mm"]), cfg["vision"]["merge_mm"])
+    board_map = create_board_map(cfg)
     o = Orchestrator(
         arm=fakes,
         scanner=fakes,
@@ -143,6 +142,8 @@ def make(observations, **game):
             [],
             FINGERS,
             cfg["robot"]["plan_margin_mm"],
+            cfg["robot"]["plan_spot_step_mm"],
+            cfg["robot"]["grasp_yaw_step_deg"],
             cfg["vision"]["merge_mm"],
         ),
         manipulator=fakes,
@@ -423,7 +424,7 @@ def test_failed_arm_move_changes_nothing_until_retry_succeeds():
     assert o.planner.bot_positions[C(1)] == bot_points(alone, 1)[2:]
     assert o.planner.bot_positions[C(2)] == [task.target for task in tasks]
     assert o.board_map.pieces_on(C(2)) == [
-        PieceOnMap(PieceKind.WARRIOR, task.target, None) for task in tasks
+        o.board_map.piece_at(PieceKind.WARRIOR, task.target) for task in tasks
     ]
     assert len(o.board_map.pieces_on(C(1))) == 3
     assert state.counts(C(1), BOT).warriors == 3 and state.counts(C(2), BOT).warriors == 2

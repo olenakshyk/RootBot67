@@ -26,6 +26,8 @@ robot:
       max_opening_mm: null
   grasp_margin_mm: 3         # gap between a fingertip and the piece it holds or its neighbours
   plan_margin_mm: 4          # bigger gap when MovePlanner picks a free spot, so the Manipulator has room to grasp; >= grasp_margin_mm
+  plan_spot_step_mm: 5       # step between candidate spots when MovePlanner looks for a free one
+  grasp_yaw_step_deg: 10     # step between finger angles to try when the piece rotation is unknown; whole degrees
   speed_mm_s: 100            # TCP speed during play
   debug_speed_mm_s: 50       # TCP speed when testing new motion code
   acc_mm_s2: 500
@@ -61,6 +63,16 @@ board:
   # Outer board size in mm [long side, short side], measured once. Origin: top-left board corner
   # with the ROOT logo top-right; X along the long side, Y down (towards the score track).
   size_mm: [570, 440]
+  # Base of each piece kind for the collision map (app/collisions/, ADR 0009), mm: [length, width].
+  # TBD: estimates from the simulation (ml/synthetic/assets.py), to be measured with a ruler.
+  piece_sizes_mm:
+    warrior: [16.5, 16.5]
+    building: [16, 16]
+    token: [16, 16]
+    pawn: [17, 17]           # the Vagabond's piece
+    keep: [17, 17]           # the Marquise's keep token
+    score: [16, 16]          # score track marker
+    die: [16, 16]
   detector:                  # TBD: tune on real frames
     ratio_test: 0.75         # Lowe's ratio test for keypoint matches
     ransac_reproj_px: 3.0    # RANSAC inlier threshold, reference image px

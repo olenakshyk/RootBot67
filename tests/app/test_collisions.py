@@ -22,13 +22,15 @@ from rootbot.common.types import BoardPoint, PieceKind
 BOARD_MM = (570.0, 440.0)
 FINGERS = FingerGeometry(tip_width_mm=18, tip_thickness_mm=22, max_opening_mm=70)
 MARGIN = 3
+YAW_STEP_DEG = 10
+WARRIOR_MM = (16.5, 16.5)
 SERVICE = CollisionService()
-GRASP = GraspPlanner(SERVICE, FINGERS, MARGIN)
+GRASP = GraspPlanner(SERVICE, FINGERS, MARGIN, YAW_STEP_DEG)
 P = BoardPoint(200, 200)
 
 
 def cat(point, rotation=None):
-    return PieceOnMap(PieceKind.WARRIOR, point, rotation)
+    return PieceOnMap(PieceKind.WARRIOR, point, rotation, WARRIOR_MM)
 
 
 def map_with(*pieces):
@@ -132,6 +134,29 @@ def test_fingers_turn_away_from_a_neighbour():
     assert SERVICE.collisions(m, fingers, piece) == []
 
 
+@pytest.mark.parametrize("side", ["outer", "thickness"])
+def test_fingers_keep_the_margin_to_a_neighbour(side):
+    """Сусід за 1 мм від кінчика пальця під кутом 0: сам кінчик його не зачіпає, та зазор
+    менший за margin_mm, тож кут інший. Сусід, далі за margin_mm, куту 0 не заважає."""
+    fingers = FingerGeometry(tip_width_mm=22, tip_thickness_mm=24, max_opening_mm=99)
+    margin = 4
+    grasp = GraspPlanner(SERVICE, fingers, margin, YAW_STEP_DEG)
+    piece = cat(P)
+    opening = 2 * piece.enclosing_radius_mm + 2 * margin
+    tips = gripper_finger_projection(P, 0, opening, fingers)
+    reach = np.ptp(piece.outline()[:, 0]) / 2  # від центру сусіда до його контуру
+
+    def neighbour(gap):
+        if side == "outer":
+            return cat(BoardPoint(np.vstack(tips)[:, 0].max() + gap + reach, P.y))
+        return cat(BoardPoint(tips[0][:, 0].mean(), tips[0][:, 1].max() + gap + reach))
+
+    near, far = map_with(piece, neighbour(1)), map_with(piece, neighbour(margin + 1))
+    assert SERVICE.collisions(near, tips, piece) == []
+    assert grasp.grasp_yaw(near, piece) not in (0, None)
+    assert grasp.grasp_yaw(far, piece) == 0
+
+
 def test_surrounded_piece_cannot_be_taken():
     piece = cat(P)
     ring = [
@@ -144,13 +169,12 @@ def test_surrounded_piece_cannot_be_taken():
 def test_piece_wider_than_the_fingers_open_cannot_be_taken():
     narrow = FingerGeometry(tip_width_mm=18, tip_thickness_mm=22, max_opening_mm=10)
     piece = cat(P)
-    assert GraspPlanner(SERVICE, narrow, MARGIN).grasp_yaw(map_with(piece), piece) is None
+    grasp = GraspPlanner(SERVICE, narrow, MARGIN, YAW_STEP_DEG)
+    assert grasp.grasp_yaw(map_with(piece), piece) is None
 
 
 def test_known_rotation_grips_across_the_narrow_side():
-    piece = PieceOnMap(PieceKind.WARRIOR, P, 30)
-    piece_narrow = PieceOnMap.SIZES_MM[PieceKind.WARRIOR][1]
-    assert piece_narrow <= PieceOnMap.SIZES_MM[PieceKind.WARRIOR][0]
+    piece = PieceOnMap(PieceKind.WARRIOR, P, 30, (17.0, 16.0))
     assert GRASP.grasp_yaw(map_with(piece), piece) == 120
 
 

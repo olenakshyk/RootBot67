@@ -12,7 +12,6 @@ from rootbot.app.collisions.board_map import BoardMap
 from rootbot.app.collisions.collision_service import CollisionService
 from rootbot.app.collisions.grasp_planner import GraspPlanner
 from rootbot.app.collisions.gripper_fingers import FingerGeometry
-from rootbot.app.collisions.piece_on_map import PieceOnMap
 from rootbot.app.move_planner import ClearingNeedsScan, MovePlanner, create_move_planner
 from rootbot.common.errors import FatalError
 from rootbot.common.types import BoardPoint, ClearingId, Faction, PieceKind
@@ -28,7 +27,10 @@ BOARD_MM = (570.0, 440.0)
 FINGERS = FingerGeometry(tip_width_mm=18, tip_thickness_mm=22, max_opening_mm=70)
 MARGIN = 3
 MATCH_MM = 15
-GRASP = GraspPlanner(CollisionService(), FINGERS, MARGIN)
+SPOT_STEP_MM = 5
+YAW_STEP_DEG = 10
+SIZES_MM = {kind: (16.5, 16.5) for kind in PieceKind}
+GRASP = GraspPlanner(CollisionService(), FINGERS, MARGIN, YAW_STEP_DEG)
 PACK_STEP_MM = 20  # сітка фігурок, щільніша за кота: між ними кіт не вміщається
 
 
@@ -51,13 +53,22 @@ def observation(positions, keeps=None):
 
 
 def planner(positions=None):
-    p = MovePlanner(load_board(AUTUMN), board_map(), [], FINGERS, MARGIN, MATCH_MM)
+    p = MovePlanner(
+        load_board(AUTUMN),
+        board_map(),
+        [],
+        FINGERS,
+        MARGIN,
+        SPOT_STEP_MM,
+        YAW_STEP_DEG,
+        MATCH_MM,
+    )
     scan(p, observation(positions or {}))
     return p
 
 
 def board_map():
-    return BoardMap(BOARD_MM, MATCH_MM)
+    return BoardMap(BOARD_MM, SIZES_MM, MATCH_MM)
 
 
 def scan(p, obs):
@@ -78,7 +89,7 @@ def on_map(p):
 
 def lands_free(p, point):
     """Кіт у point не перекриває жодної фігурки карти, і пальці схвату до нього опускаються."""
-    cat = PieceOnMap(PieceKind.WARRIOR, point, None)
+    cat = p.board_map.piece_at(PieceKind.WARRIOR, point)
     map2d = p.board_map.map2d
     return (
         cat not in map2d.pieces
@@ -88,10 +99,8 @@ def lands_free(p, point):
 
 
 def overlap(a, b):
-    return (
-        math.dist((a.x, a.y), (b.x, b.y))
-        < 2 * PieceOnMap(PieceKind.WARRIOR, a, None).enclosing_radius_mm
-    )
+    cat = board_map().piece_at(PieceKind.WARRIOR, a)
+    return math.dist((a.x, a.y), (b.x, b.y)) < 2 * cat.enclosing_radius_mm
 
 
 def test_takes_known_bot_positions_first():
@@ -237,7 +246,7 @@ def test_free_spot_leaves_room_for_the_fingers():
     c = p.board[c5].center
     around = [BoardPoint(c.x + dx, c.y + dy) for dx, dy in ((30, 0), (-30, 0), (0, 30))]
     scan(p, observation({c5: {Faction.EYRIE: around}}))
-    assert GRASP.fits(p.board_map.map2d, PieceOnMap(PieceKind.WARRIOR, c, None))
+    assert GRASP.fits(p.board_map.map2d, p.board_map.piece_at(PieceKind.WARRIOR, c))
     spot = p.free_spot(c5)
     assert spot != c and lands_free(p, spot)
 
@@ -325,6 +334,8 @@ def config(score_track):
         "gripper_fingers": {"mock": asdict(FINGERS)},
         "grasp_margin_mm": MARGIN,
         "plan_margin_mm": MARGIN,
+        "plan_spot_step_mm": SPOT_STEP_MM,
+        "grasp_yaw_step_deg": YAW_STEP_DEG,
     }
     return {
         "board": board,

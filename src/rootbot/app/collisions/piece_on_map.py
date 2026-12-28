@@ -8,11 +8,11 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import ClassVar
 
 import numpy as np
 import numpy.typing as npt
 
+from rootbot.common.errors import FatalError
 from rootbot.common.types import BoardPoint, PieceKind
 
 Polygon = npt.NDArray[np.float64]  # вершини Nx2, мм дошки
@@ -21,33 +21,16 @@ CIRCLE_SIDES = 32  # сторін многокутника, яким малює�
 
 @dataclass(frozen=True)
 class PieceOnMap:
-    """Фігурка на карті: вид, центр основи й поворот.
+    """Фігурка на карті: вид, центр основи, поворот і розміри основи.
 
-    Розміри кожного виду зашиті тут, не в конфігу. `rotation_deg` None — поворот невідомий
-    (зір його поки не дає): фігурка займає коло, що покриває її за будь-якого повороту. Коли зір
-    дасть кут, фігурка стане прямокутником (ADR 0009).
+    `rotation_deg` None — поворот невідомий (зір його поки не дає): фігурка займає коло, що
+    покриває її за будь-якого повороту. Коли зір дасть кут, фігурка стане прямокутником (ADR 0009).
     """
 
     kind: PieceKind
     center: BoardPoint
     rotation_deg: float | None  # кут власної осі X фігурки від осі X дошки
-
-    # основа: (довжина вздовж власної осі X, ширина), мм.
-    # ЦЕ ОЦІНКИ З СИМУЛЯЦІЇ (ml/synthetic/assets.py), А НЕ ВИМІРИ: ЗАМІНИТИ ВИМІРАМИ ЛІНІЙКОЮ
-    # (ADR 0009).
-    SIZES_MM: ClassVar[dict[PieceKind, tuple[float, float]]] = {
-        PieceKind.WARRIOR: (16.5, 16.5),
-        PieceKind.BUILDING: (16.0, 16.0),
-        PieceKind.TOKEN: (16.0, 16.0),
-        PieceKind.PAWN: (17.0, 17.0),
-        PieceKind.KEEP: (17.0, 17.0),
-        PieceKind.SCORE: (16.0, 16.0),
-        PieceKind.DIE: (16.0, 16.0),
-    }
-
-    @property
-    def size_mm(self) -> tuple[float, float]:
-        return self.SIZES_MM[self.kind]
+    size_mm: tuple[float, float]  # основа: (довжина вздовж власної осі X, ширина), мм
 
     @property
     def enclosing_radius_mm(self) -> float:
@@ -79,3 +62,17 @@ def rectangle(
     corners = [(x_from, -half), (x_to, -half), (x_to, half), (x_from, half)]
     origin = np.array([center.x, center.y])
     return np.array([origin + along * axis + side * across for along, side in corners])
+
+
+def create_piece_sizes(cfg: dict) -> dict[PieceKind, tuple[float, float]]:
+    """Розміри основи кожного виду фігурок з board.piece_sizes_mm; без якогось виду бот не
+    стартує."""
+    values = cfg["board"]["piece_sizes_mm"]
+    missing = [kind.value for kind in PieceKind if values.get(kind.value) is None]
+    if missing:
+        raise FatalError(f"board.piece_sizes_mm: no {', '.join(missing)}")
+    sizes = {}
+    for kind in PieceKind:
+        length, width = values[kind.value]
+        sizes[kind] = (float(length), float(width))
+    return sizes
