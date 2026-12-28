@@ -36,7 +36,7 @@ def test_translation_is_averaged():
 
 def test_rotation_is_averaged_and_stays_a_rotation():
     pose = get_final_pose_estimation(
-        [board_at(0, 0, yaw=1.0), board_at(0, 0, yaw=-1.0)], BOARD_MM, 20
+        [board_at(0, 0, yaw=1.0), board_at(0, 0, yaw=-1.0)], BOARD_MM, 30
     )
     assert np.allclose(pose.rotation, np.eye(3), atol=1e-6)
 
