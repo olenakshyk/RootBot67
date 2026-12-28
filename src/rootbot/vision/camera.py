@@ -148,7 +148,7 @@ class RealSenseCamera:
         stream = self.profile.get_stream(self.rs.stream.color).as_video_stream_profile()
         i = stream.get_intrinsics()
         return {
-            "resolution": [i.width, i.height],
+            "image_size_px": [i.width, i.height],
             "camera_matrix": [[i.fx, 0.0, i.ppx], [0.0, i.fy, i.ppy], [0.0, 0.0, 1.0]],
             "dist_coeffs": [float(c) for c in i.coeffs],
             "model": str(i.model),

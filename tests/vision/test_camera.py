@@ -5,9 +5,10 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+import yaml
 
 from rootbot.common.errors import FatalError, TemporaryError
-from rootbot.config import load_config
+from rootbot.config import ROOT, load_config
 from rootbot.vision.camera import (
     PipeWireCamera,
     RealSenseCamera,
@@ -230,3 +231,28 @@ def test_pipewire_has_no_manual_exposure():
     cfg["camera"].update(source="pipewire", exposure=150)
     with pytest.raises(FatalError, match="pipewire"):
         create_camera(cfg)
+
+
+def test_intrinsics_have_the_keys_of_the_calibration_file():
+    """check_camera.py --save-intrinsics пише їх у camera.yaml, а читають оцінки пози борди."""
+    values = SimpleNamespace(
+        width=1920,
+        height=1080,
+        fx=1378.0,
+        fy=1379.0,
+        ppx=962.0,
+        ppy=543.0,
+        coeffs=[0.0] * 5,
+        model=0,
+    )
+    stream = SimpleNamespace(
+        as_video_stream_profile=lambda: SimpleNamespace(get_intrinsics=lambda: values)
+    )
+    camera = SimpleNamespace(
+        rs=SimpleNamespace(stream=SimpleNamespace(color=0)),
+        profile=SimpleNamespace(get_stream=lambda _: stream),
+    )
+    intrinsics = RealSenseCamera.intrinsics(camera)
+    example = yaml.safe_load((ROOT / "config" / "calibration" / "example.yaml").read_text())
+    assert {"camera_matrix", "dist_coeffs", "image_size_px"} <= intrinsics.keys() & example.keys()
+    assert intrinsics["image_size_px"] == [1920, 1080]
