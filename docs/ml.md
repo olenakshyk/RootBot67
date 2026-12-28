@@ -43,8 +43,9 @@ Tabletop Simulator (`ml/synthetic/`), партії з YouTube (`ml/youtube/`), �
 | `ml/env.sh` | GPU-середовище (CUDA, torch) з `.gpu-env/` | — |
 
 Класи: схема v2 з 17 класів для розмітки і цільова підмножина для детекції — [`ml/README.md`](../ml/README.md#класи),
-джерело `ml/classes.py`. Наявні моделі навчено на попередній схемі з 10 класів (`OLD_CLASSES` у `ml/classes.py`:
-`marquise, eyrie, alliance, vagabond, wood, building, roost, sympathy, token, other`).
+джерело `ml/classes.py`. Новіші моделі (`v2_final_all_*`, `v5_all_*`) навчено на 12 цільових класах, порівняння — у
+[записі 2026-11-08](../ml/research/2026-11-08-separate-vs-single-model.md); старіші (`e1`…`e8`, RT-DETR, RF-DETR) — на попередній
+схемі з 10 класів (`OLD_CLASSES` у `ml/classes.py`).
 
 > Це **дослідницький код**: короткі скрипти з аргументами в `sys.argv`, без тестів, лінтер на `ml/` вимкнено.
 > Коли якийсь крок стає частиною робочого процесу команди, переписуємо його охайно (див. «Що далі»).
@@ -68,7 +69,7 @@ data/
 │   ├── auto/                #   лише машина (онлайн-модель розмітки); з human не змішуємо
 │   └── external/            #   чужа розмітка (roboflow_shadowjak: людина з Roboflow + наша модель для відсутніх класів)
 ├── splits.json              # train / val / test по джерелах (версія 5 — ml/dataset/make_splits.py)
-├── datasets/                # ЗБИРАЄТЬСЯ скриптами, руками не правимо. Правила — datasets/STANDARD.md
+├── datasets/                # ЗБИРАЄТЬСЯ скриптами, руками не правимо. Правила — ml/dataset/STANDARD.md
 │   ├── v6_2026-11-09/       #   поточний мультидатасет: meta/, classes.yaml, manifest.json, <джерело>/{images,labels,yolo}
 │   │                        #   старі, до стандарту (YOLO), за часом:
 │   ├── legacy_v1/           #   стара схема, 10 класів (synth_v1, real, video_*); звідси беруться кадри скану й відео

@@ -1,4 +1,4 @@
-"""Glue sources of a dataset (data/datasets/STANDARD.md) into one training config:
+"""Glue sources of a dataset (ml/dataset/STANDARD.md) into one training config:
 
     python -m ml.dataset.combine <dataset> --name <combo> --sources bgg video_A ... [--format yolo] [--human-weight N]
 

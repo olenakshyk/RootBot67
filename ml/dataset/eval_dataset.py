@@ -1,4 +1,4 @@
-"""Score one model on a dataset (data/datasets/STANDARD.md) and add a row to its meta/metrics.md:
+"""Score one model on a dataset (ml/dataset/STANDARD.md) and add a row to its meta/metrics.md:
 
     python -m ml.dataset.eval_dataset <dataset> <weights> --label <name> [--subset all|warriors|other] [--part test|val|human]
                                       [--trained-on <text>]

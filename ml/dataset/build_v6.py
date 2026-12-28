@@ -1,4 +1,4 @@
-"""Build a dataset by data/datasets/STANDARD.md from the labels and data/splits.json (key v5):
+"""Build a dataset by ml/dataset/STANDARD.md from the labels and data/splits.json (key v5):
 
     python -m ml.dataset.build_v6 [--name v6_2026-11-09] [--labeller runs/labeller/clean_v6/weights/last.pt] [--human-weight 3]
 
@@ -23,6 +23,7 @@ import os
 import shutil
 import subprocess
 from collections import Counter
+from pathlib import Path
 
 import cv2
 import yaml
@@ -153,7 +154,7 @@ def main():
                not_included=NOT_INCLUDED)
     json.dump(man, open(out / 'manifest.json', 'w'), indent=1, ensure_ascii=False)
     (out / 'meta').mkdir()
-    shutil.copy2(DATASETS / 'STANDARD.md', out / 'meta' / 'STANDARD.md')
+    shutil.copy2(Path(__file__).with_name('STANDARD.md'), out / 'meta' / 'STANDARD.md')
     from ml.dataset.dataset_docs import write_docs
     write_docs(out)
     print('done', out)

@@ -1,4 +1,4 @@
-"""Build dataset v7 (synthetic frames from the Tabletop Simulator assets) by data/datasets/STANDARD.md:
+"""Build dataset v7 (synthetic frames from the Tabletop Simulator assets) by ml/dataset/STANDARD.md:
 
     python -m ml.dataset.build_v7 [--name v7_simulation_2026-11-09] [--stream data/work/synthetic_simulation/v7_stream]
 
@@ -236,7 +236,7 @@ def main():
                            'earlier synthetic runs': 'data/work/synthetic_simulation/run_2026-11-09 (v1, застарілий) і пілоти'})
     json.dump(M, open(out / 'manifest.json', 'w'), indent=1, ensure_ascii=False)
     (out / 'meta').mkdir()
-    shutil.copy2(DATASETS / 'STANDARD.md', out / 'meta' / 'STANDARD.md')
+    shutil.copy2(Path(__file__).with_name('STANDARD.md'), out / 'meta' / 'STANDARD.md')
     (out / 'meta' / 'README.md').write_text(readme(M))
     (out / 'meta' / 'description.md').write_text(description(M, sc))
     (out / 'meta' / 'metrics.md').write_text(metrics(out))

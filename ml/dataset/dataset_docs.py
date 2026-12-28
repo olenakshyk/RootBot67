@@ -1,4 +1,4 @@
-"""meta/README.md, description.md, metrics.md of a dataset built by data/datasets/STANDARD.md.
+"""meta/README.md, description.md, metrics.md of a dataset built by ml/dataset/STANDARD.md.
 
     python -m ml.dataset.dataset_docs <dataset>      # rewrite the three files (metrics.md from meta/metrics.json)
 

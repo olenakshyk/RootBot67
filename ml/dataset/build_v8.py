@@ -1,4 +1,4 @@
-"""Build v8_roboflow_<date> by data/datasets/STANDARD.md from data/labels/external/roboflow_shadowjak (import_roboflow.py):
+"""Build v8_roboflow_<date> by ml/dataset/STANDARD.md from data/labels/external/roboflow_shadowjak (import_roboflow.py):
 
     python -m ml.dataset.build_v8 [--name v8_roboflow_2026-11-09]
 
@@ -12,6 +12,7 @@ import json
 import os
 import shutil
 from collections import Counter
+from pathlib import Path
 
 import yaml
 
@@ -64,7 +65,7 @@ def main():
                    not_included={'Cat Building, Cat Token, Clearing': 'класи, яких ми не розмічаємо',
                                  'аугментовані копії Roboflow': 'з трьох поворотів/віддзеркалень кожного фото взято одне'}),
               open(out / 'manifest.json', 'w'), indent=1, ensure_ascii=False)
-    (out / 'meta').mkdir(); shutil.copy2(DATASETS / 'STANDARD.md', out / 'meta' / 'STANDARD.md'); write_docs(out)
+    (out / 'meta').mkdir(); shutil.copy2(Path(__file__).with_name('STANDARD.md'), out / 'meta' / 'STANDARD.md'); write_docs(out)
     print(out, totals['train']['frames'], totals['train']['boxes'])
 
 

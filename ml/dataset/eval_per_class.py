@@ -1,4 +1,4 @@
-"""Per source x class P / R of several models on one part of a dataset (data/datasets/STANDARD.md).
+"""Per source x class P / R of several models on one part of a dataset (ml/dataset/STANDARD.md).
 
     python -m ml.dataset.eval_per_class <dataset> <part test|val|human> <label>=<weights> [<label>=<weights> ...]
 
