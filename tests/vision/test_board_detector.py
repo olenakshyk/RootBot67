@@ -40,6 +40,9 @@ def detector(reference):
         min_inliers=40,
         min_homography_det=1e-9,
         min_ncc=0.1,
+        edge_blur_mm=1.5,
+        seen_margin_mm=7.5,
+        min_seen_share=0.02,
     )
 
 
@@ -117,5 +120,8 @@ def test_board_rejected_below_min_ncc(reference):
         min_inliers=40,
         min_homography_det=1e-9,
         min_ncc=1.01,
+        edge_blur_mm=1.5,
+        seen_margin_mm=7.5,
+        min_seen_share=0.02,
     )
     assert strict.find(frame) is None  # кореляція не буває більшою за 1

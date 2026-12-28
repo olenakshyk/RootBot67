@@ -9,19 +9,13 @@
 (x' = 570 - x, y' = 440 - y). Найнадійніше робити еталон з того самого фото, що й центри галявин
 (root_materials/root_board_photo/IMG_20261106_114643.jpg), у тій самій орієнтації.
 Для фото під кутом (warp_to_board) орієнтацію задає порядок 4 кутів, а не поворот фото.
-Кути або задає людина, або їх знаходить find_corners — найбільший опуклий чотирикутник,
-світліший за темний стіл.
+Кути або задає людина, або їх знаходить find_corners — чотирикутник з пропорціями дошки,
+світліший за темний стіл; тоді орієнтацію задає поворот фото.
 """
 
 import cv2
 import numpy as np
 import numpy.typing as npt
-
-# find_corners: знімок зменшується до цієї ширини; дошка — пікселі з яскравістю (V у HSV)
-# вище порогу
-_SEARCH_WIDTH = 960
-_MIN_BRIGHTNESS = 70
-_MORPH_KERNEL = 15  # px зменшеного знімка: закриває дірки в малюнку дошки, прибирає плями
 
 
 def to_scale(img: np.ndarray, size_mm: tuple[float, float], px_per_mm: float) -> np.ndarray:
@@ -69,30 +63,98 @@ def order_corners(points: npt.ArrayLike) -> Corners:
     return [(float(x), float(y)) for x, y in ordered]
 
 
-def find_corners(image: np.ndarray) -> Corners | None:
-    """Кути дошки на знімку (TL, TR, BR, BL) або None, якщо чотирикутника не знайдено.
+def find_corners(
+    image: np.ndarray,
+    size_mm: tuple[float, float],
+    *,
+    search_width: int,
+    min_brightness: int,
+    max_brightness: int,
+    brightness_step: int,
+    morph_kernel: int,
+    min_area_share: float,
+    max_aspect_error: float,
+    min_fill: float,
+) -> Corners | None:
+    """Кути дошки size_mm на знімку (TL, TR, BR, BL) або None, якщо дошку не вдалося відокремити.
 
-    1. знімок зменшується до _SEARCH_WIDTH; маска — пікселі, світліші за _MIN_BRIGHTNESS
-       (дошка світла, стіл темний);
-    2. морфологічне закриття й відкриття заповнюють малюнок дошки й прибирають дрібні плями;
-    3. з п'яти найбільших контурів береться перший, чию опуклу оболонку approxPolyDP спрощує
-       до 4 вершин (допуск 1–8 % периметра, від меншого до більшого).
+    1. знімок зменшується до search_width;
+    2. для кожного порогу яскравості (V у HSV) від min_brightness до max_brightness маска —
+       пікселі, світліші за поріг; морфологічне закриття й відкриття заповнюють малюнок дошки
+       й прибирають дрібні плями. Порогів кілька, бо яскравість стола на різних фото різна;
+    3. контур, що торкається краю знімка (підлога, стіл, обрізана дошка) або менший за
+       min_area_share знімка, відкидається; опуклу оболонку решти approxPolyDP спрощує до 4 вершин
+       (допуск 1–8 % периметра, від меншого до більшого);
+    4. чотирикутник має бути схожий на дошку: співвідношення сторін (_aspect_error) і збіг
+       з контуром (_fill). З усіх порогів береться той, що збігається з контуром найкраще.
 
     Порядок кутів — за положенням на знімку (order_corners): TL — найближчий до лівого верхнього
     кута знімка. Орієнтацію еталона (лого ROOT праворуч угорі) тоді задає поворот самого фото.
     """
-    scale = _SEARCH_WIDTH / image.shape[1]
-    small = cv2.resize(image, (_SEARCH_WIDTH, int(round(image.shape[0] * scale))))
+    scale = search_width / image.shape[1]
+    small = cv2.resize(image, (search_width, int(round(image.shape[0] * scale))))
     gray = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)[..., 2] if small.ndim == 3 else small
-    mask = (gray > _MIN_BRIGHTNESS).astype(np.uint8)
-    kernel = np.ones((_MORPH_KERNEL, _MORPH_KERNEL), np.uint8)
-    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
-    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
-    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    for contour in sorted(contours, key=cv2.contourArea, reverse=True)[:5]:
-        hull = cv2.convexHull(contour)
-        for eps in np.linspace(0.01, 0.08, 15):
-            approx = cv2.approxPolyDP(hull, eps * cv2.arcLength(hull, True), True)
-            if len(approx) == 4:
-                return order_corners(approx.reshape(4, 2) / scale)
+    kernel = np.ones((morph_kernel, morph_kernel), np.uint8)
+    h, w = gray.shape
+    best, best_fill = None, min_fill
+    for threshold in range(min_brightness, max_brightness + 1, brightness_step):
+        mask = (gray > threshold).astype(np.uint8)
+        # Темна рамка на час морфології: інакше закриття приклеює до краю знімка дошку поруч з ним
+        mask = cv2.copyMakeBorder(mask, *[morph_kernel] * 4, cv2.BORDER_CONSTANT, value=0)
+        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
+        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
+        mask = mask[morph_kernel:-morph_kernel, morph_kernel:-morph_kernel]
+        # CCOMP, а не EXTERNAL: дошка лежить усередині світлого кільця, якщо підлогу видно
+        # з усіх боків стола. Контур без батька — зовнішня межа світлої плями, решта — дірки
+        contours, tree = cv2.findContours(mask, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
+        outer = [c for i, c in enumerate(contours) if tree[0][i][3] < 0]
+        for contour in outer:
+            x, y, cw, ch = cv2.boundingRect(contour)
+            if x == 0 or y == 0 or x + cw == w or y + ch == h:
+                continue
+            if cv2.contourArea(contour) < min_area_share * w * h:
+                continue
+            quad = _to_quad(contour)
+            if quad is None or _aspect_error(order_corners(quad), size_mm) > max_aspect_error:
+                continue
+            fill = _fill(contour, quad, (h, w))
+            if fill >= best_fill:
+                best, best_fill = quad, fill
+    return None if best is None else order_corners(best / scale)
+
+
+def _to_quad(contour: np.ndarray) -> np.ndarray | None:
+    """Опукла оболонка контуру, спрощена до 4 вершин, або None."""
+    hull = cv2.convexHull(contour)
+    for eps in np.linspace(0.01, 0.08, 15):
+        approx = cv2.approxPolyDP(hull, eps * cv2.arcLength(hull, True), True)
+        if len(approx) == 4:
+            return approx.reshape(4, 2)
     return None
+
+
+def is_landscape(corners: Corners) -> bool:
+    """Чи горизонтальні сторони чотирикутника (TL-TR і BL-BR) разом довші за вертикальні."""
+    width, height = _side_sums(corners)
+    return width > height
+
+
+def _side_sums(corners: Corners) -> tuple[float, float]:
+    tl, tr, br, bl = np.asarray(corners, dtype=np.float64)
+    width = np.linalg.norm(tr - tl) + np.linalg.norm(br - bl)
+    height = np.linalg.norm(bl - tl) + np.linalg.norm(br - tr)
+    return float(width), float(height)
+
+
+def _aspect_error(corners: Corners, size_mm: tuple[float, float]) -> float:
+    """На яку частку відношення довшої сторони до коротшої (середні протилежних) відрізняється
+    від дошки size_mm. Дошка може бути повернута на 90°; різницю дає й перспектива."""
+    sides = _side_sums(corners)
+    return abs(max(sides) / max(min(sides), 1e-9) / (max(size_mm) / min(size_mm)) - 1)
+
+
+def _fill(contour: np.ndarray, quad: np.ndarray, shape: tuple[int, int]) -> float:
+    """Збіг контуру з чотирикутником: площа перетину / площа об'єднання (0..1)."""
+    a = cv2.drawContours(np.zeros(shape, np.uint8), [contour], -1, 1, cv2.FILLED) > 0
+    b = cv2.fillConvexPoly(np.zeros(shape, np.uint8), cv2.convexHull(quad), 1) > 0
+    return float((a & b).sum() / (a | b).sum())

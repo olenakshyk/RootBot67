@@ -49,6 +49,18 @@ board:
     min_inliers: 40          # fewer -> board not found, fall back to the last good homography
     min_homography_det: 1.0e-9  # |det| below -> degenerate homography (board squashed to a line), not found
     min_ncc: 0.1             # frame warped onto the reference must correlate with it (edge maps, NCC) at least this much
+    edge_blur_mm: 1.5        # Gaussian sigma for the edge maps compared by min_ncc, board mm
+    seen_margin_mm: 7.5      # NCC skips this band along the edge of the visible part of the board, board mm
+    min_seen_share: 0.02     # less than this share of the reference visible -> NCC is 0, board not found
+  reference:                 # make_board_reference.py --corners auto: light board on a dark table
+    search_width: 960        # the photo is downscaled to this width, px
+    min_brightness: 70       # board pixels are brighter (HSV V) than a threshold, tried from min to max_brightness
+    max_brightness: 140
+    brightness_step: 10
+    morph_kernel: 15         # fills holes in the board artwork, removes specks; px of the downscaled photo
+    min_area_share: 0.1      # smaller share of the photo -> not the board (a card, a sheet of paper)
+    max_aspect_error: 0.2    # long/short side ratio may differ from size_mm by this share (perspective)
+    min_fill: 0.97           # overlap (IoU) of the bright area with its quadrilateral; below -> not the board
   # Score track cells 0..game.win_points [x, y] in board mm, for the bot's score token - TBD.
   # Empty: the score token is not moved; otherwise exactly game.win_points + 1 points
   score_track_mm: []

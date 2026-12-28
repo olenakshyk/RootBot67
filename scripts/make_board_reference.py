@@ -1,8 +1,8 @@
 r"""Еталон дошки (або планшета бота): знімок -> вид строго зверху з відомим масштабом у мм.
 
 1. Вирівняти знімок. Фото: клікнути 4 кути дошки (або передати їх у --corners; --corners auto —
-   їх знаходить find_corners: світла дошка на темному столі), і знімок розтягується
-   в прямокутник за розмірами в мм. Скан, уже обрізаний по краях: --aligned.
+   їх знаходить find_corners: світла дошка на темному столі, лого ROOT на фото праворуч угорі),
+   і знімок розтягується в прямокутник за розмірами в мм. Скан, уже обрізаний по краях: --aligned.
 2. Привести до масштабу board.warp_px_per_mm, зберегти <name>.png + <name>.yaml.
 3. Перевірити: <name>_check.png — кола галявин з карти поверх еталона; і пошук еталона на
    кадрах з --frames (за замовчуванням camera.folder) -> <name>_frames/.
@@ -33,7 +33,13 @@ import yaml
 
 from rootbot.config import ROOT, load_config
 from rootbot.vision.board_detector import BoardDetector
-from rootbot.vision.board_reference import Corners, find_corners, to_scale, warp_to_board
+from rootbot.vision.board_reference import (
+    Corners,
+    find_corners,
+    is_landscape,
+    to_scale,
+    warp_to_board,
+)
 from rootbot.vision.camera import FolderCamera
 
 RED = (0, 0, 255)
@@ -79,12 +85,32 @@ def click_corners(img: np.ndarray) -> Corners:
     return corners
 
 
-def parse_corners(values: list[str], image: np.ndarray) -> Corners:
+def parse_corners(
+    values: list[str], image: np.ndarray, size_mm: tuple[float, float], params: dict
+) -> Corners:
     """--corners: `auto` або 8 чисел x y (TL, TR, BR, BL) -> кути в пікселях знімка."""
     if values == ["auto"]:
-        corners = find_corners(image)
+        corners = find_corners(
+            image,
+            size_mm,
+            search_width=params["search_width"],
+            min_brightness=params["min_brightness"],
+            max_brightness=params["max_brightness"],
+            brightness_step=params["brightness_step"],
+            morph_kernel=params["morph_kernel"],
+            min_area_share=params["min_area_share"],
+            max_aspect_error=params["max_aspect_error"],
+            min_fill=params["min_fill"],
+        )
         if corners is None:
             raise SystemExit("board corners not found; pass --corners with 8 numbers or click them")
+        # Кути впорядковано за положенням на фото: повернуту на 90° дошку warp_to_board
+        # мовчки розтягнув би, тож зупиняємось
+        if is_landscape(corners) != (size_mm[0] > size_mm[1]):
+            raise SystemExit(
+                "the board is rotated by 90 deg on the photo: rotate the photo so that the ROOT "
+                "logo is top-right, or pass --corners with 8 numbers"
+            )
         return corners
     if len(values) != 8:
         raise SystemExit("--corners: expected 'auto' or 8 numbers x y (TL TR BR BL)")
@@ -119,6 +145,9 @@ def check_on_frames(
         min_inliers=params["min_inliers"],
         min_homography_det=params["min_homography_det"],
         min_ncc=params["min_ncc"],
+        edge_blur_mm=params["edge_blur_mm"],
+        seen_margin_mm=params["seen_margin_mm"],
+        min_seen_share=params["min_seen_share"],
     )
     camera = FolderCamera(folder)
     out.mkdir(parents=True, exist_ok=True)
@@ -205,7 +234,7 @@ def main() -> None:
         ref = to_scale(img, a.size_mm, a.px_per_mm)
     else:
         if a.corners:
-            corners = parse_corners(a.corners, img)
+            corners = parse_corners(a.corners, img, a.size_mm, cfg["board"]["reference"])
             print(f"corners (TL TR BR BL): {[(round(x, 1), round(y, 1)) for x, y in corners]}")
         else:
             corners = click_corners(img)
