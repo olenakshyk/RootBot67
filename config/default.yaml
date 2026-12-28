@@ -79,6 +79,15 @@ camera:
     tilt_deg: 12             # ... tilted by +-this in roll and pitch (another view angle)
     keep: 7                  # how many poses to keep (in camera.scan_poses_file)
 
+calibration:
+  charuco:                   # the board for hand-eye calibration (docs/calibration.md, step 3) - TBD: measure the printed one
+    squares: [7, 5]          # columns, rows
+    square_mm: 36            # side of a square
+    marker_mm: 27            # side of a marker inside a white square
+    dictionary: DICT_5X5_100  # marker set, OpenCV name
+    min_corners: 12          # fewer square corners seen (of 24) -> frame skipped
+    max_reprojection_px: 1   # found pose misses the corners by more on average -> frame skipped
+
 board:
   map_file: config/maps/autumn.yaml
   # No markers: keypoints of each frame are matched against a top-down reference image of the
