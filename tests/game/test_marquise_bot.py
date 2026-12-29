@@ -2,13 +2,14 @@ from pathlib import Path
 
 import pytest
 
-from rootbot.common.types import ClearingId, Faction, OrderCard, PieceCounts, Suit
+from rootbot.common.types import BonusReason, ClearingId, Faction, OrderCard, PieceCounts, Suit
 from rootbot.game.actions import Battle, BattleResult, Move, Recruit, Score
 from rootbot.game.board import load_board
 from rootbot.game.marquise_bot import (
+    battle_score,
     battles,
     birdsong,
-    card_given,
+    bonus_score,
     evening,
     moves,
     order_clearings,
@@ -73,7 +74,7 @@ def test_birdsong_enemy_tokens_do_not_break_rule(board):
 def test_birdsong_sums_clearings_in_priority_order(board):
     first, second = (c.id for c in board.by_priority()[:2])
     result = score(board, {second: {BOT: pc(w=5)}, first: {BOT: pc(w=3)}})
-    assert result == Score(4, f"birdsong: scoring clearings {first}, {second}")
+    assert result == Score(4, f"birdsong: scoring clearings {first}, {second}", (first, second))
 
 
 def test_birdsong_uses_given_rules(board):
@@ -179,17 +180,23 @@ def fight(board, bot, enemy, rolls, defender=EYRIE, keep=False, **kwargs):
 
 def test_attacker_gets_higher_roll(board):
     result = fight(board, pc(w=5), pc(w=5), (1, 3))
-    assert result == BattleResult(bot_warriors_lost=1, keep_lost=False, defender_hits=3)
+    assert result == BattleResult(
+        bot_warriors_lost=1, keep_lost=False, defender_hits=3, defender_buildings_lost=0
+    )
 
 
 def test_alliance_defender_gets_higher_roll(board):
     result = fight(board, pc(w=5), pc(w=5), (1, 3), defender=ALLIANCE)
-    assert result == BattleResult(bot_warriors_lost=3, keep_lost=False, defender_hits=1)
+    assert result == BattleResult(
+        bot_warriors_lost=3, keep_lost=False, defender_hits=1, defender_buildings_lost=0
+    )
 
 
 def test_hits_capped_by_warriors(board):
     result = fight(board, pc(w=1), pc(w=2, b=2), (3, 3))
-    assert result == BattleResult(bot_warriors_lost=1, keep_lost=False, defender_hits=1)
+    assert result == BattleResult(
+        bot_warriors_lost=1, keep_lost=False, defender_hits=1, defender_buildings_lost=0
+    )
 
 
 def test_buildings_do_not_deal_hits(board):
@@ -199,7 +206,9 @@ def test_buildings_do_not_deal_hits(board):
 
 def test_defenseless_defender_takes_extra_hit(board):
     result = fight(board, pc(w=3), pc(b=2, t=1), (2, 0))
-    assert result == BattleResult(bot_warriors_lost=0, keep_lost=False, defender_hits=3)
+    assert result == BattleResult(
+        bot_warriors_lost=0, keep_lost=False, defender_hits=3, defender_buildings_lost=3
+    )
 
 
 def test_defender_hits_capped_by_pieces(board):
@@ -213,7 +222,9 @@ def test_extra_hit_even_on_zero_roll(board):
 
 def test_bot_loses_keep_when_out_of_warriors(board):
     result = fight(board, pc(w=1), pc(w=3), (3, 2), keep=True)
-    assert result == BattleResult(bot_warriors_lost=1, keep_lost=True, defender_hits=1)
+    assert result == BattleResult(
+        bot_warriors_lost=1, keep_lost=True, defender_hits=1, defender_buildings_lost=0
+    )
 
 
 def test_keep_safe_while_warriors_remain(board):
@@ -226,12 +237,16 @@ def test_keep_elsewhere_not_lost(board):
 
 def test_vagabond_hits_capped_by_swords(board):
     result = fight(board, pc(w=5), pc(p=1), (3, 3), defender=VAGABOND, vagabond_swords=1)
-    assert result == BattleResult(bot_warriors_lost=1, keep_lost=False, defender_hits=3)
+    assert result == BattleResult(
+        bot_warriors_lost=1, keep_lost=False, defender_hits=3, defender_buildings_lost=0
+    )
 
 
 def test_vagabond_without_swords_is_defenseless(board):
     result = fight(board, pc(w=5), pc(p=1), (2, 1), defender=VAGABOND, vagabond_swords=0)
-    assert result == BattleResult(bot_warriors_lost=0, keep_lost=False, defender_hits=3)
+    assert result == BattleResult(
+        bot_warriors_lost=0, keep_lost=False, defender_hits=3, defender_buildings_lost=0
+    )
 
 
 def test_vagabond_battle_requires_swords(board):
@@ -243,6 +258,76 @@ def test_vagabond_battle_requires_swords(board):
 def test_invalid_rolls_rejected(board, rolls):
     with pytest.raises(ValueError, match="rolls"):
         fight(board, pc(w=1), pc(w=1), rolls)
+
+
+def test_defender_buildings_lost_after_all_warriors(board):
+    result = fight(board, pc(w=5), pc(w=1, b=1, t=2), (3, 0))
+    assert (result.defender_hits, result.defender_buildings_lost) == (3, 2)
+
+
+def test_no_buildings_lost_while_warriors_remain(board):
+    assert fight(board, pc(w=5), pc(w=3, b=2), (3, 0)).defender_buildings_lost == 0
+
+
+def test_buildings_lost_capped_by_pieces(board):
+    assert fight(board, pc(w=5), pc(t=1), (3, 0)).defender_buildings_lost == 1
+
+
+def test_vagabond_loses_no_buildings(board):
+    result = fight(board, pc(w=5), pc(p=1), (3, 0), defender=VAGABOND, vagabond_swords=0)
+    assert result.defender_buildings_lost == 0
+
+
+# --- День: карти захисника в бою ---
+
+
+def test_armorers_ignores_rolled_hits(board):
+    result = fight(board, pc(w=5), pc(w=2, b=1), (3, 1), armorers=True)
+    assert result == BattleResult(
+        bot_warriors_lost=1, keep_lost=False, defender_hits=0, defender_buildings_lost=0
+    )
+
+
+def test_armorers_keeps_defenseless_hit(board):
+    result = fight(board, pc(w=5), pc(b=2), (3, 0), armorers=True)
+    assert (result.defender_hits, result.defender_buildings_lost) == (1, 1)
+
+
+def test_armorers_against_vagabond(board):
+    result = fight(
+        board, pc(w=5), pc(p=1), (3, 2), defender=VAGABOND, vagabond_swords=2, armorers=True
+    )
+    assert result.defender_hits == 0
+
+
+def test_sappers_adds_hit_to_bot(board):
+    result = fight(board, pc(w=5), pc(w=3), (3, 1), sappers=True)
+    assert result.bot_warriors_lost == 2
+
+
+def test_sappers_hit_not_capped_by_defender_warriors(board):
+    assert fight(board, pc(w=5), pc(b=1), (3, 3), sappers=True).bot_warriors_lost == 1
+
+
+def test_sappers_can_remove_keep(board):
+    result = fight(board, pc(w=1), pc(w=1), (2, 1), keep=True, sappers=True)
+    assert (result.bot_warriors_lost, result.keep_lost) == (1, True)
+
+
+def test_armorers_and_sappers_together(board):
+    result = fight(board, pc(w=5), pc(w=2), (3, 2), armorers=True, sappers=True)
+    assert (result.bot_warriors_lost, result.defender_hits) == (3, 0)
+
+
+def test_battle_score_per_building(board):
+    result = fight(board, pc(w=5), pc(b=1, t=1), (2, 0))
+    assert battle_score(result, points_per_building=1) == Score(
+        2, "battle: 2 enemy buildings or tokens removed"
+    )
+
+
+def test_battle_score_zero_without_buildings(board):
+    assert battle_score(fight(board, pc(w=5), pc(w=3), (3, 0)), points_per_building=1).points == 0
 
 
 # --- День: рух ---
@@ -395,5 +480,16 @@ def test_evening_rejects_impossible_schedule(left):
         evening(left, schedule_size=5)
 
 
-def test_card_given_scores_for_bot():
-    assert card_given(points=1) == Score(1, "poor manual dexterity: card given to bot")
+@pytest.mark.parametrize(
+    ("reason", "text"),
+    [
+        (BonusReason.CARD_GIVEN, "poor manual dexterity: card given to bot"),
+        (BonusReason.BRUTAL_TACTICS, "brutal tactics: extra hit against the bot"),
+        (
+            BonusReason.STAND_AND_DELIVER,
+            "stand and deliver: card taken from the deck instead of the bot",
+        ),
+    ],
+)
+def test_bonus_score_for_bot(reason, text):
+    assert bonus_score(reason, points=2) == Score(2, text)

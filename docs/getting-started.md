@@ -20,8 +20,12 @@ pip install -e ".[dev,vision]"
 # Усе разом (камера + робот):
 pip install -e ".[dev,vision,robot]"
 
-# Модель фігурок YOLO (vision.piece_model.type: yolo, тягне torch):
+# Модель фігурок YOLO (vision.piece_model.type: yolo, тягне torch) і її ваги (19 МБ):
 pip install -e ".[ml-model]"
+curl -fL -o models/v9_keep_legacy_boxes_s0.pt https://github.com/olenakshyk/RootBot67/releases/download/weights-v9_keep_legacy_boxes_s0/v9_keep_legacy_boxes_s0.pt
+
+# Пайплайн датасету й тренування детектора (потрібен NVIDIA GPU), див. [ml.md](ml.md):
+pip install -e ".[train]"
 
 pytest
 ```
@@ -35,6 +39,9 @@ robot:
 camera:
   source: folder
   folder: data/samples   # свої кадри дошки (.jpg / .png)
+# vision:
+#   piece_model:
+#     type: stub           # без ваг і torch: фігурок не знаходить
 ```
 
 Ще потрібні кадри дошки в `data/samples` (тека з `camera.folder`) — їх у git немає.
@@ -61,12 +68,14 @@ python -m rootbot.app.main
 │   ├── vision/             # Камера, детекція дошки (без маркерів), фігурок, карт
 │   ├── robot/              # Обгортка над xArm SDK, перетворення координат, перенесення фігурок, MockArm
 │   └── app/                # Оркестратор ходу, інтерфейс оператора, точка входу
+├── ml/                     # Пайплайн датасету й тренування детектора, поза пакетом робота
 ├── config/                 # YAML-конфіги: IP робота, камера, калібрування, модель мапи
 ├── scripts/                # Утиліти: калібрування, збір датасету, ручне керування рукою
 ├── tests/                  # pytest-тести (структура повторює src/rootbot), сценарії бота в tests/game/scenarios/
 ├── hardware/               # CAD пальців захвату, кріплення камери, схема розміщення
 ├── docs/                   # Документація проєкту
 ├── data/                   # Кадри, еталони дошки, датасети (не в git, крім еталона дошки data/reference/)
+├── runs/                   # Запуски тренувань (не в git)
 └── models/                 # Натреновані ваги моделей (не в git)
 ```
 

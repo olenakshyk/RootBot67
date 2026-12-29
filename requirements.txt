@@ -5,7 +5,11 @@
 # Ядро
 numpy>=1.26
 pyyaml>=6.0
-py_trees>=2.2
+py_trees>=2.2  # Orchestrator: Behaviour Tree (docs/decisions/0007-behaviour-tree.md)
+
+# HTTP API застосунку оператора
+fastapi>=0.110
+uvicorn>=0.29
 
 # HTTP API застосунку оператора
 fastapi>=0.110
@@ -17,6 +21,14 @@ opencv-contrib-python>=4.9
 # Модель фігурок (ml-model), лише для vision.piece_model.type: yolo.
 # Закоментовано, бо тягне torch (кілька ГБ) - розкоментуйте, якщо потрібна YOLO-модель.
 # ultralytics>=8.3
+
+# ML-пайплайн у ml/ (train), docs/ml.md. Закоментовано з тієї ж причини; torch має відповідати версії CUDA:
+# pip install torch==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cu121
+# torch>=2.5
+# torchvision>=0.20
+# ultralytics>=8.3
+# matplotlib>=3.8
+# scipy>=1.11
 
 # Робот (robot)
 xarm-python-sdk>=1.14
