@@ -1,11 +1,14 @@
 """Оглядові пози без навчання руками: рука сама пробує пози навколо поточної й лишає найкращі.
 
 Постав руку в позу, з якої камера бачить дошку (перевірити: scripts/check_camera.py), і запусти.
-Скрипт обчислює кандидатів (зсуви на ±shift, підйом, нахили; camera.explore) і відкидає ті, що
-поза robot.workspace_mm. Для кожного — обернена кінематика на контролері, рух на debug-швидкості
-з початкової пози, кадр, пошук дошки, назад у початкову: саме цими переходами потім їздить Scanner.
+Скрипт обчислює кандидатів навколо пози TCP (зсуви на ±shift, підйом, нахили; camera.explore) і
+відкидає ті, що поза robot.workspace_mm або недосяжні (IK руки). До кожного — лінійний рух TCP на
+debug-швидкості (так само їздить Scanner), кадр, поза фланця, пошук дошки й поза дошки.
 Потім жадібно вибирає до `keep` поз, що разом покривають найбільше дошки, і пише їх у
-camera.scan_poses_file. Кадри й підсумок — у data/explore_poses/<час>/.
+camera.scan_poses_file відносно дошки (robot/scan_poses.py): поза дошки — зведена з усіх кадрів.
+Без калібрування камери (camera.intrinsics_file, camera.mount_file) поза дошки невідома: тоді
+пози пишуться в системі основи (`board_in_base: null`) і за посунутою дошкою не рухаються.
+Кадри й підсумок — у data/explore_poses/<час>/.
 Після помилки руки чи Ctrl+C рука лишається, де стала (#81): далі руками або в xArm Studio.
 
     python scripts/explore_scan_poses.py          # кожен рух чекає Enter (s — пропустити позу)
@@ -24,15 +27,15 @@ from pathlib import Path
 import cv2
 import yaml
 
+from rootbot.common.types import Pose
 from rootbot.config import ROOT, load_config
 from rootbot.game.board import create_board
-from rootbot.robot.arm import ArmError, XArm, create_arm
-from rootbot.robot.scan_poses import joint_step
+from rootbot.robot.arm import XArm, create_arm, fmt_pose
+from rootbot.robot.scan_poses import pose_to_list
 from rootbot.vision.board_detector import create_board_detector
 from rootbot.vision.board_mask import BoardMask
+from rootbot.vision.board_pose import create_board_pose_estimator, get_final_pose_estimation
 from rootbot.vision.camera import create_camera
-
-Pose = list[float]  # x, y, z (мм), roll, pitch, yaw (градуси) у системі основи робота
 
 
 def main() -> None:
@@ -46,12 +49,13 @@ def main() -> None:
 
     cfg = load_config(a.config)
     ex = cfg["camera"]["explore"]
-    speed = cfg["robot"]["debug_joint_speed_deg_s"]
+    speed = cfg["robot"]["debug_speed_mm_s"]
     out = ROOT / "data" / "explore_poses" / f"{datetime.now():%Y-%m-%d_%H-%M-%S}"
     out.mkdir(parents=True, exist_ok=True)
     board = create_board(cfg)
     detector = create_board_detector(cfg)
     whole = BoardMask.whole(detector.board_size_mm, cfg["vision"]["mask_mm_per_px"])
+    estimator = create_board_pose_estimator(cfg)  # None — немає калібрування камери
 
     arm = create_arm(cfg)
     if not isinstance(arm, XArm):
@@ -59,38 +63,33 @@ def main() -> None:
     camera = create_camera(cfg)
     if arm.payload_kg() == 0:
         print("WARNING: TCP payload is 0 kg; set the gripper + camera weight in xArm Studio")
-    start_joints, start_tcp = arm.joints(), arm.tcp_pose()
-    print(f"start: joints {fmt(start_joints)}, TCP {fmt(start_tcp)}")
+    start_tcp = arm.tcp_pose()
+    print(f"start: TCP {fmt_pose(start_tcp)}, flange {fmt_pose(arm.flange_pose())}")
     workspace = cfg["robot"]["workspace_mm"]
     if not in_workspace(start_tcp, workspace):
         raise SystemExit(f"the start pose is outside robot.workspace_mm {workspace}")
-    max_step = cfg["camera"]["max_joint_step_deg"]
 
     results: dict[str, dict] = {}
     masks: dict[str, BoardMask] = {}
+    flanges: dict[str, Pose] = {}  # поза фланця в мить кадру, система основи
+    board_poses: list[Pose] = []  # поза дошки з кожного кадру, де її вдалося порахувати
     try:
         candidates = candidate_poses(
             start_tcp, shift_mm=ex["shift_mm"], lift_mm=ex["lift_mm"], tilt_deg=ex["tilt_deg"]
         )
         for i, (name, tcp) in enumerate(candidates):
-            print(f"\n[{i + 1}/{len(candidates)}] {name}: TCP {fmt(tcp)}")
+            print(f"\n[{i + 1}/{len(candidates)}] {name}: TCP {fmt_pose(tcp)}")
             if not in_workspace(tcp, workspace):
                 print(f"  skip: outside robot.workspace_mm {workspace}")
                 continue
-            try:
-                joints = start_joints if name == "start" else arm.inverse_kinematics(tcp)
-            except ArmError as e:
-                print(f"  skip: no IK ({e})")
+            if arm.ik.solve(tcp) is None:
+                print("  skip: unreachable (no IK)")
                 continue
-            step = joint_step(joints, start_joints)
-            if step > max_step:
-                print(f"  skip: a joint would turn {step:.0f} deg (max {max_step})")
+            if not a.yes and input("  Enter = move, s = skip: ") == "s":
                 continue
-            if not a.yes and input(f"  joints {fmt(joints)}; Enter = move, s = skip: ") == "s":
-                continue
-            arm.move_joints(start_joints, speed)  # кожен кандидат — від початкової пози
-            arm.move_joints(joints, speed)
+            arm.move_pose(tcp, speed)
             time.sleep(cfg["camera"]["settle_s"])
+            flange = arm.flange_pose()
             frame = camera.capture()
             cv2.imwrite(str(out / f"{i:02d}_{name}.jpg"), frame, [cv2.IMWRITE_JPEG_QUALITY, 95])
             found = detector.find(frame)
@@ -101,11 +100,15 @@ def main() -> None:
             seen = [
                 int(c.id) for c in board.clearings.values() if found.sees(c.center, c.radius_mm)
             ]
+            board_pose = estimator.estimate(found, flange) if estimator is not None else None
+            if board_pose is not None:
+                board_poses.append(board_pose)
             masks[name] = mask
+            flanges[name] = flange
             results[name] = {
                 "name": name,
-                "joints": [round(j, 2) for j in arm.joints()],
-                "tcp": [round(p, 1) for p in arm.tcp_pose()],
+                "arm_in_base": pose_to_list(flange),
+                "board_in_base": None if board_pose is None else pose_to_list(board_pose),
                 "inliers": found.inliers,
                 "coverage": round(mask.area() / whole.area(), 3),
                 "clearings": sorted(seen),
@@ -116,7 +119,7 @@ def main() -> None:
                 f"clearings {sorted(seen)}"
             )
         print("\nback to start")
-        arm.move_joints(start_joints, speed)
+        arm.move_pose(start_tcp, speed)
     except BaseException:
         arm.stop()  # Ctrl+C під час руху: контролер інакше доїде вже надіслану команду
         print("\nstopped: the arm stays where it is (move it by hand or in xArm Studio)")
@@ -138,10 +141,20 @@ def main() -> None:
         r = results[name]
         print(f"  {name}: visible {r['coverage']:.0%}, clearings {r['clearings']}")
 
+    board_in_base = get_final_pose_estimation(
+        board_poses, detector.board_size_mm, cfg["vision"]["board_pose"]["max_spread_mm"]
+    )
+    if board_in_base is None:
+        print(
+            "\nWARNING: board pose unknown (camera calibration?): poses are saved in the robot "
+            "base frame and will not follow a moved board"
+        )
+    to_board = Pose.identity() if board_in_base is None else board_in_base.inverse()
     data = {
         "source": "scripts/explore_scan_poses.py",
         "time": f"{datetime.now():%Y-%m-%d %H:%M:%S}",
-        "poses": [results[name] for name in chosen],
+        "board_in_base": None if board_in_base is None else pose_to_list(board_in_base),
+        "poses": [library_pose(results[n], to_board @ flanges[n]) for n in chosen],
     }
     (out / "all_poses.yaml").write_text(yaml.safe_dump(list(results.values()), sort_keys=False))
     path = ROOT / cfg["camera"]["scan_poses_file"]
@@ -153,19 +166,19 @@ def main() -> None:
 def candidate_poses(
     start: Pose, *, shift_mm: float, lift_mm: float, tilt_deg: float
 ) -> list[tuple[str, Pose]]:
-    """Початкова поза, її зсуви на ±shift по x і y, підйом на lift, нахили на ±tilt.
+    """Початкова поза TCP, її зсуви на ±shift по x і y, підйом на lift, нахили на ±tilt
+    (roll, pitch контролера), система основи.
 
     Нижче початкової пози кандидати не опускаються: ближче до столу — ризик зачепити фігурки.
     """
-    x, y, z, roll, pitch, yaw = start
-    poses = [("start", list(start))]
+    x, y, z, roll, pitch, yaw = start.to_xyz_rpy()
+    poses = [("start", start)]
     for dx in (-shift_mm, 0.0, shift_mm):
         for dy in (-shift_mm, 0.0, shift_mm):
             if dx or dy:
-                poses.append(
-                    (f"shift_x{dx:+.0f}_y{dy:+.0f}", [x + dx, y + dy, z, roll, pitch, yaw])
-                )
-    poses.append((f"lift_z{lift_mm:+.0f}", [x, y, z + lift_mm, roll, pitch, yaw]))
+                pose = Pose.from_xyz_rpy(x + dx, y + dy, z, roll, pitch, yaw)
+                poses.append((f"shift_x{dx:+.0f}_y{dy:+.0f}", pose))
+    poses.append((f"lift_z{lift_mm:+.0f}", Pose.from_xyz_rpy(x, y, z + lift_mm, roll, pitch, yaw)))
     for name, d_roll, d_pitch in (
         ("roll", tilt_deg, 0.0),
         ("roll", -tilt_deg, 0.0),
@@ -173,15 +186,23 @@ def candidate_poses(
         ("pitch", 0.0, -tilt_deg),
     ):
         delta = d_roll or d_pitch
-        poses.append((f"tilt_{name}{delta:+.0f}", [x, y, z, roll + d_roll, pitch + d_pitch, yaw]))
+        pose = Pose.from_xyz_rpy(x, y, z, roll + d_roll, pitch + d_pitch, yaw)
+        poses.append((f"tilt_{name}{delta:+.0f}", pose))
     return poses
 
 
 def in_workspace(pose: Pose, workspace: dict[str, list[float]]) -> bool:
     """Чи кінець руки в межах robot.workspace_mm (x, y, z, система основи)."""
-    return all(
-        lo <= v <= hi for v, (lo, hi) in zip(pose[:3], [workspace[k] for k in "xyz"], strict=True)
-    )
+    limits = [workspace[k] for k in "xyz"]
+    return all(lo <= v <= hi for v, (lo, hi) in zip(pose.translation, limits, strict=True))
+
+
+def library_pose(result: dict, arm_in_board: Pose) -> dict:
+    """Поза для camera.scan_poses_file: фланець відносно дошки + що з неї видно."""
+    keep = ("inliers", "coverage", "clearings", "sees")
+    return {"name": result["name"], "arm_in_board": pose_to_list(arm_in_board)} | {
+        k: result[k] for k in keep
+    }
 
 
 def select_poses(
@@ -206,10 +227,6 @@ def select_poses(
         covered = covered | masks[best]
         rest.remove(best)
     return chosen
-
-
-def fmt(values: list[float]) -> str:
-    return "[" + ", ".join(f"{v:.1f}" for v in values) + "]"
 
 
 if __name__ == "__main__":

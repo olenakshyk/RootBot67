@@ -2,8 +2,8 @@
 
 Пози — з бібліотеки camera.scan_poses_file (scripts/explore_scan_poses.py). Розстав фігурки й
 запусти; після кожного кола скрипт чекає Enter (переставити фігурки й зняти ще коло) або q.
-Кадри й опис — у data/raw/<час>/: r<коло>_<поза>.jpg і r<коло>_<поза>.yaml (поза, кути суглобів,
-чи знайдено дошку, inliers, видимі галявини, час). Після q рука повертається в
+Кадри й опис — у data/raw/<час>/: r<коло>_<поза>.jpg і r<коло>_<поза>.yaml (назва пози, поза
+фланця в мить кадру, чи знайдено дошку, inliers, видимі галявини, час). Після q рука повертається в
 початкову позу; після помилки руки чи Ctrl+C лишається, де стала (#81).
 
     python scripts/capture_dataset.py                          # усі пози, коло за колом
@@ -27,7 +27,7 @@ from rootbot.config import ROOT, load_config
 from rootbot.game.board import create_board
 from rootbot.robot.arm import create_arm
 from rootbot.robot.scan import create_scanner
-from rootbot.robot.scan_poses import load_scan_poses
+from rootbot.robot.scan_poses import load_scan_poses, pose_to_list
 from rootbot.vision.board_detector import create_board_detector
 from rootbot.vision.camera import create_camera
 
@@ -43,14 +43,14 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 
     cfg = load_config(a.config)
-    speed = cfg["robot"]["debug_joint_speed_deg_s"]
+    speed = cfg["robot"]["debug_speed_mm_s"]
     out = ROOT / "data" / "raw" / f"{datetime.now():%Y-%m-%d_%H-%M-%S}"
     board = create_board(cfg)
     detector = create_board_detector(cfg)
 
     # перевірки до створення руки й камери: інакше SystemExit лишив би їх відкритими
     path = ROOT / cfg["camera"]["scan_poses_file"]
-    library = load_scan_poses(path) if path.exists() else []
+    library = load_scan_poses(path).poses if path.exists() else []
     if not library:
         raise SystemExit("no scan pose library: run scripts/explore_scan_poses.py first")
     unknown = set(a.poses or []) - {p.name for p in library}
@@ -67,7 +67,8 @@ def main() -> None:
         try:
             for n in itertools.count(1):
                 for pose in poses:
-                    frame = scanner.shoot(pose, speed)
+                    shot = scanner.shoot(pose, speed)
+                    frame = shot.image
                     found = detector.find(frame)
                     seen = [
                         int(c.id)
@@ -78,7 +79,9 @@ def main() -> None:
                     cv2.imwrite(str(out / f"{name}.jpg"), frame, [cv2.IMWRITE_JPEG_QUALITY, 95])
                     meta = {
                         "pose": pose.name,
-                        "joints": [round(j, 2) for j in arm.joints()],
+                        "arm_in_base": (
+                            None if shot.arm_in_base is None else pose_to_list(shot.arm_in_base)
+                        ),
                         "board_found": found is not None,
                         "inliers": found.inliers if found is not None else 0,
                         "clearings": sorted(seen),
@@ -93,8 +96,7 @@ def main() -> None:
                 if input(prompt) == "q":
                     break
             print("back to start")
-            for joints in scanner.route(scanner.poses[0].joints):
-                arm.move_joints(joints, speed)
+            scanner.move_to(scanner.poses[0], speed)
         except BaseException:
             arm.stop()  # Ctrl+C під час руху: контролер інакше доїде вже надіслану команду
             print("\nstopped: the arm stays where it is (move it by hand or in xArm Studio)")
