@@ -48,16 +48,14 @@ camera:
     node: null               # PipeWire node name (pw-cli info <id>); null = find it (it depends on the USB port)
     match: RealSense         # automatic search: video source whose description contains this ...
     format: YUY2             # ... and which gives this format (RealSense color; depth / IR give others)
-  # Scan pose library (joints + what is seen from each), written by scripts/explore_scan_poses.py;
-  # the first pose starts every scan. No file -> the arm does not move, one frame from where it stands
+  # Scan pose library (flange poses relative to the board + what is seen from each), written by
+  # scripts/explore_scan_poses.py; the first pose starts every scan. Poses follow the board pose of
+  # the last scan. No file -> the arm does not move, one frame from where it stands
   scan_poses_file: config/calibration/scan_poses.yaml
   max_rechecks: 4            # how many times the detector may ask to look again before it must answer
   settle_s: 0.5              # pause after the arm stops, before a frame (vibrations)
-  # Joint motions do not keep the camera height: only small steps go straight from pose to pose
-  direct_step_deg: 20        # every joint turns at most this -> straight; otherwise via the start pose
-  max_joint_step_deg: 60     # library poses are at most this from the start pose; an arm farther away does not move by itself
-  explore:                   # scripts/explore_scan_poses.py: candidates around the start pose (no calibration),
-                             # inside robot.workspace_mm and within camera.max_joint_step_deg of the start
+  explore:                   # scripts/explore_scan_poses.py: candidates around the start TCP pose,
+                             # inside robot.workspace_mm and reachable (IK)
     shift_mm: 80             # start shifted by +-this in x and y (robot base frame) ...
     lift_mm: 100             # ... lifted by this (sees more of the board) ...
     tilt_deg: 12             # ... tilted by +-this in roll and pitch (another view angle)

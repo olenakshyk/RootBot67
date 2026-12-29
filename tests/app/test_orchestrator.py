@@ -9,7 +9,15 @@ from rootbot.app.move_planner import MovePlanner
 from rootbot.app.operator_ui import OperatorServer, SignalRejected, WaitingFor
 from rootbot.app.orchestrator import Orchestrator
 from rootbot.common.errors import FatalError
-from rootbot.common.types import BoardPoint, ClearingId, Faction, OrderCard, PieceCounts, Suit
+from rootbot.common.types import (
+    BoardPoint,
+    ClearingId,
+    Faction,
+    OrderCard,
+    PieceCounts,
+    Pose,
+    Suit,
+)
 from rootbot.config import load_config
 from rootbot.game.actions import Move
 from rootbot.game.board import load_board
@@ -30,6 +38,7 @@ class Fakes:
         self.moves_to_fail = 0
         self.helpless = False  # Scanner не має чим допомогти: на перегляди кадрів немає
         self.homes_to_fail = 0
+        self.board_poses: list = []  # що Orchestrator передав Scanner.set_board_pose
 
     # Arm
     def home(self) -> None:
@@ -42,6 +51,9 @@ class Fakes:
     def scan(self, request=None):
         self.calls.append("scan" if request is None else f"scan {request.clearings}")
         return [] if self.helpless and request is not None else ["frame"]
+
+    def set_board_pose(self, board_in_base) -> None:
+        self.board_poses.append(board_in_base)
 
     # Detector
     def _next(self):
@@ -592,6 +604,15 @@ def test_detector_refines_until_sure():
     o, fakes, server = make([(BEFORE_BATTLE, unsure), (AFTER_BATTLE, unsure), (AFTER_BATTLE, None)])
     assert o.observe_board() is AFTER_BATTLE
     assert fakes.calls == ["scan", "add", "detect", "scan [5]", "refine", "scan [5]", "refine"]
+
+
+def test_scanner_follows_the_board_pose_of_each_detect_and_refine():
+    unsure = RecheckRequest([C(5)], [RecheckReason.DISAGREE])
+    moved = Pose.from_xyz_rpy(400, -220, 0, 180, 0, 0)
+    found, lost = replace(BEFORE_BATTLE, board_pose=moved), replace(AFTER_BATTLE, board_pose=None)
+    o, fakes, server = make([(found, unsure), (lost, None)])
+    o.observe_board()
+    assert fakes.board_poses == [moved, None]  # None Scanner пропускає сам (лишає попередню)
 
 
 def test_no_frames_no_repeated_request():

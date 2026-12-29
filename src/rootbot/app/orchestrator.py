@@ -229,6 +229,7 @@ class Orchestrator:
                     break
                 missing = self.detector.add_frames(frames)
             obs, recheck = self.detector.detect()
+            self.scanner.set_board_pose(obs.board_pose)  # пози переглядів — від нової пози дошки
             if self._covers_any_clearing(obs, request):
                 break
             if rechecks >= self.max_rechecks:
@@ -241,6 +242,7 @@ class Orchestrator:
             if not frames:
                 break
             obs, recheck = self.detector.refine(obs, frames)
+            self.scanner.set_board_pose(obs.board_pose)
         if recheck:
             log.warning(f"still unsure after {rechecks} rechecks: {recheck}")
         return obs

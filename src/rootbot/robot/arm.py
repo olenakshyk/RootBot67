@@ -4,8 +4,14 @@ create_arm(cfg) обирає за config: robot.mock.
 Решта коду знає лише Protocol Arm, а не конкретний клас,
 тож справжня рука підставляється без змін в Orchestrator і Manipulator.
 
-Рухи — за кутами суглобів (градуси), записаними під час навчання (freedrive): передбачувано,
-без оберненої кінематики. Перевірити руку й перший рух: scripts/check_arm.py.
+Рухи:
+- move_pose(Pose) — лінійний рух TCP (кінчика схвату) у позу в системі основи: шлях — пряма,
+  тож рука не пірнає між позами. Позу до руху перевіряє IK (robot/ik.py): недосяжна —
+  UnreachableError, рука не рухається;
+- move_joints — у кути суглобів, записані під час навчання (freedrive), напр. home.
+Поза фланця (flange_pose) — для камери, яка прикручена до фланця (ADR 0008):
+фланець = TCP × обернений TCP offset (tcp_in_arm).
+Перевірити руку й перший рух: scripts/check_arm.py.
 """
 
 import ipaddress
@@ -13,10 +19,10 @@ import logging
 from typing import Any, Protocol
 
 from rootbot.common.errors import FatalError, TemporaryError
+from rootbot.common.types import Pose
+from rootbot.robot.ik import JOINTS, ControllerIK, InverseKinematics
 
 log = logging.getLogger(__name__)
-
-JOINTS = 7  # xArm 7
 
 # xArm SDK: режими й стан (set_mode / set_state)
 MODE_POSITION = 0  # звичайні рухи з коду
@@ -30,6 +36,10 @@ class ArmError(RuntimeError):
     """Рука не виконала команду: ненульовий код SDK або помилка контролера."""
 
 
+class UnreachableError(ArmError):
+    """Поза поза досяжністю руки (IK не має розв'язку): відхилено до руху."""
+
+
 class Arm(Protocol):
     """Що вміє будь-яка рука (XArm, MockArm, фейк у тестах). Розширюється разом з Manipulator."""
 
@@ -39,14 +49,33 @@ class Arm(Protocol):
 
     def move_joints(self, joints: list[float], speed_deg_s: float | None = None) -> None: ...
 
+    def move_pose(self, pose: Pose, speed_mm_s: float | None = None) -> None:
+        """Лінійний рух TCP у позу (система основи); повертається, коли рука стала."""
+        ...
+
+    def tcp_pose(self) -> Pose:
+        """Поза TCP (кінчика схвату) зараз, система основи."""
+        ...
+
+    def tcp_in_arm(self) -> Pose:
+        """TCP offset: TCP у системі фланця (tcp_in_base = arm_in_base @ tcp_in_arm)."""
+        ...
+
+    def flange_pose(self) -> Pose | None:
+        """Поза фланця зараз (arm_in_base, ADR 0008); None — невідома (рука не справжня)."""
+        ...
+
     def close(self) -> None: ...
 
 
 class MockArm:
-    """Рука без робота: нічого не рухає, лише пише в лог і пам'ятає кути."""
+    """Рука без робота: нічого не рухає, лише пише в лог і пам'ятає кути й позу TCP.
+
+    Поза фланця невідома (None): рука нікуди не їде, тож позу дошки з кадрів не рахуємо."""
 
     def __init__(self) -> None:
         self._joints = [0.0] * JOINTS
+        self._pose = Pose.from_xyz_rpy(300, 0, 300, 180, 0, 0)
 
     def home(self) -> None:
         log.info("MockArm: home")
@@ -58,6 +87,19 @@ class MockArm:
         log.info(f"MockArm: move_joints {joints}")
         self._joints = list(joints)
 
+    def move_pose(self, pose: Pose, speed_mm_s: float | None = None) -> None:
+        log.info(f"MockArm: move_pose {fmt_pose(pose)}")
+        self._pose = pose
+
+    def tcp_pose(self) -> Pose:
+        return self._pose
+
+    def tcp_in_arm(self) -> Pose:
+        return Pose.identity()
+
+    def flange_pose(self) -> Pose | None:
+        return None
+
     def close(self) -> None:
         pass
 
@@ -68,6 +110,7 @@ class XArm:
     Кожна команда SDK повертає код; ненульовий — ArmError з кодом помилки контролера.
     home_joints None — додому не їздити (поза ще не навчена): краще стояти, ніж їхати навмання.
     move_timeout_s — скільки чекати кінця руху; довше — ArmError, а не вічне очікування.
+    ik — чим перевіряти досяжність пози до move_pose; None — IK контролера (ControllerIK).
 
     При старті задає контролеру налаштування з конфігу (None — лишити, як у контролері):
     tcp_offset — точка інструмента від фланця [x, y, z (мм), roll, pitch, yaw (градуси)];
@@ -84,8 +127,11 @@ class XArm:
         *,
         speed_deg_s: float,
         acc_deg_s2: float,
+        speed_mm_s: float,
+        acc_mm_s2: float,
         move_timeout_s: float,
         home_joints: list[float] | None = None,
+        ik: InverseKinematics | None = None,
         tcp_offset: list[float] | None = None,
         tcp_load: dict | None = None,
         collision_sensitivity: int | None = None,
@@ -94,6 +140,9 @@ class XArm:
         self.api = api
         self.speed_deg_s = speed_deg_s
         self.acc_deg_s2 = acc_deg_s2
+        self.speed_mm_s = speed_mm_s
+        self.acc_mm_s2 = acc_mm_s2
+        self.ik = ik or ControllerIK(api)
         self.move_timeout_s = move_timeout_s
         self.home_joints = home_joints
         if api.error_code:
@@ -109,17 +158,18 @@ class XArm:
         angles = self._call("get_servo_angle", is_radian=False)
         return [float(a) for a in angles[:JOINTS]]
 
-    def tcp_pose(self) -> list[float]:
-        """Поточна поза кінця руки: x, y, z (мм), roll, pitch, yaw (градуси), система основи."""
+    def tcp_pose(self) -> Pose:
+        """Поточна поза TCP у системі основи (контролер: x, y, z мм, roll, pitch, yaw градуси)."""
         pose = self._call("get_position", is_radian=False)
-        return [float(p) for p in pose[:6]]
+        return Pose.from_xyz_rpy(*(float(p) for p in pose[:6]))
 
-    def inverse_kinematics(self, pose: list[float]) -> list[float]:
-        """Кути суглобів для пози кінця руки (обчислює контролер, рука не рухається)."""
-        angles = self._call(
-            "get_inverse_kinematics", pose, input_is_radian=False, return_is_radian=False
-        )
-        return [float(a) for a in angles[:JOINTS]]
+    def tcp_in_arm(self) -> Pose:
+        """TCP offset з контролера (заданий robot.tcp_offset або в xArm Studio)."""
+        return Pose.from_xyz_rpy(*(float(v) for v in self.api.tcp_offset[:6]))
+
+    def flange_pose(self) -> Pose:
+        """Поза фланця в системі основи: TCP × обернений TCP offset."""
+        return self.tcp_pose() @ self.tcp_in_arm().inverse()
 
     def payload_kg(self) -> float:
         """Вантаж на кінці руки з налаштувань контролера (TCP payload), кг."""
@@ -136,6 +186,30 @@ class XArm:
             angle=list(joints),
             speed=speed,
             mvacc=self.acc_deg_s2,
+            wait=True,
+            timeout=self.move_timeout_s,
+            is_radian=False,
+        )
+
+    def move_pose(self, pose: Pose, speed_mm_s: float | None = None) -> None:
+        """Лінійний рух TCP у позу (система основи); повертається, коли рука стала.
+
+        UnreachableError до руху, якщо IK не має розв'язку; ArmError за тайм-аутом."""
+        if self.ik.solve(pose) is None:
+            raise UnreachableError(f"no IK for {fmt_pose(pose)}: refused, the arm did not move")
+        speed = speed_mm_s or self.speed_mm_s
+        log.info(f"XArm: move_pose {fmt_pose(pose)} at {speed} mm/s")
+        x, y, z, roll, pitch, yaw = pose.to_xyz_rpy()
+        self._call(
+            "set_position",
+            x=x,
+            y=y,
+            z=z,
+            roll=roll,
+            pitch=pitch,
+            yaw=yaw,
+            speed=speed,
+            mvacc=self.acc_mm_s2,
             wait=True,
             timeout=self.move_timeout_s,
             is_radian=False,
@@ -239,6 +313,8 @@ def create_arm(cfg: dict) -> Arm:
             api,
             speed_deg_s=r["joint_speed_deg_s"],
             acc_deg_s2=r["joint_acc_deg_s2"],
+            speed_mm_s=r["speed_mm_s"],
+            acc_mm_s2=r["acc_mm_s2"],
             move_timeout_s=r["move_timeout_s"],
             home_joints=r.get("home_joints_deg"),
             tcp_offset=r.get("tcp_offset"),
@@ -252,3 +328,8 @@ def create_arm(cfg: dict) -> Arm:
     except ValueError as e:
         api.disconnect()
         raise FatalError(str(e)) from e
+
+
+def fmt_pose(pose: Pose) -> str:
+    """x, y, z (мм), roll, pitch, yaw (градуси) з одним знаком після коми — для логів."""
+    return "[" + ", ".join(f"{v:.1f}" for v in pose.to_xyz_rpy()) + "]"
