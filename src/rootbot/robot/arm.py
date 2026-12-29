@@ -187,6 +187,13 @@ class XArm:
             )
             self._call("set_reduced_tcp_boundary", [x_max, x_min, y_max, y_min, z_max, z_min])
             self._call("set_fence_mode", True)
+            # стіни рахуються від точки TCP: з нульовим офсетом це фланець, а не пальці захвату
+            offset = tcp_offset if tcp_offset is not None else getattr(self.api, "tcp_offset", None)
+            if offset is not None and not any(offset[:3]):
+                log.warning(
+                    "XArm: TCP offset is zero, so virtual walls stop the flange, not the gripper "
+                    "fingers: set robot.tcp_offset or the TCP offset in xArm Studio"
+                )
 
     def _set_mode(self, mode: int) -> None:
         self._call("set_mode", mode)

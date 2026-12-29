@@ -113,6 +113,20 @@ def test_controller_settings_at_start_before_motion():
     ]
 
 
+def test_walls_with_zero_tcp_offset_warn(caplog):
+    walls = {"x": [0, 1], "y": [0, 1], "z": [0, 1]}
+    api = FakeAPI()
+    api.tcp_offset = [0, 0, 0, 0, 0, 0]  # TCP offset з xArm Studio, robot.tcp_offset: null
+    with caplog.at_level("WARNING"):
+        xarm(api, walls_mm=walls)
+    assert "TCP offset is zero" in caplog.text
+
+    caplog.clear()
+    with caplog.at_level("WARNING"):
+        xarm(FakeAPI(), tcp_offset=[0, 0, 172, 0, 0, 0], walls_mm=walls)
+    assert "TCP offset is zero" not in caplog.text
+
+
 def test_failed_controller_setting_is_error():
     with pytest.raises(ArmError, match="set_fence_mode failed"):
         xarm(FakeAPI(fail={"set_fence_mode"}), walls_mm={"x": [0, 1], "y": [0, 1], "z": [0, 1]})
