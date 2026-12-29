@@ -54,6 +54,7 @@ def _config(tmp_path, **overrides):
     (frames / "f1.jpg").write_bytes(b"")
     cfg["camera"]["folder"] = str(frames)
     cfg["logging"]["dir"] = str(tmp_path / "logs")
+    cfg["vision"]["piece_model"]["type"] = "stub"  # ваг у git немає
     cfg["operator_server"]["port"] = 0  # будь-який вільний порт: 8000 може бути зайнятий
     cfg["orchestrator"]["new_game_wait_s"] = 0  # після кінця гри не чекати «Play again»
     cfg["orchestrator"]["new_game_wait_s"] = 0  # після кінця гри не чекати «Play again»
