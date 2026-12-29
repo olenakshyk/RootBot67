@@ -61,8 +61,10 @@ board:
 
 vision:
   piece_model:               # vision/piece_detector_model.py; created once at startup
-    type: stub               # stub | yolo
-    weights: null            # trained weights (.pt) for type yolo; none yet — the model is in development
+    type: yolo               # yolo | stub (finds nothing; no weights or torch needed)
+    # Trained weights, not in git: download from the GitHub release weights-v9_keep_legacy_boxes_s0
+    # (docs/getting-started.md)
+    weights: models/v9_keep_legacy_boxes_s0.pt
     device: cuda             # cuda | cpu (falls back to cpu if there is no GPU)
     imgsz: 1280              # frame long side fed to the model, px; match the training size (1024-1280)
     classes:                 # model class NAME -> [faction or null, kind]; every model class must be listed

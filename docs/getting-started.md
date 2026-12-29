@@ -20,8 +20,9 @@ pip install -e ".[dev,vision]"
 # Усе разом (камера + робот):
 pip install -e ".[dev,vision,robot]"
 
-# Модель фігурок YOLO (vision.piece_model.type: yolo, тягне torch):
+# Модель фігурок YOLO (vision.piece_model.type: yolo, тягне torch) і її ваги (19 МБ):
 pip install -e ".[ml-model]"
+curl -fL -o models/v9_keep_legacy_boxes_s0.pt https://github.com/olenakshyk/RootBot67/releases/download/weights-v9_keep_legacy_boxes_s0/v9_keep_legacy_boxes_s0.pt
 
 pytest
 ```
@@ -35,6 +36,9 @@ robot:
 camera:
   source: folder
   folder: data/samples   # свої кадри дошки (.jpg / .png)
+# vision:
+#   piece_model:
+#     type: stub           # без ваг і torch: фігурок не знаходить
 ```
 
 Ще потрібні кадри дошки в `data/samples` (тека з `camera.folder`) — їх у git немає.
