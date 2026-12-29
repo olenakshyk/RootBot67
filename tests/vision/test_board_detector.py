@@ -71,6 +71,17 @@ def test_finds_board_under_perspective(reference, detector):
         assert np.hypot(got.x - expected[0], got.y - expected[1]) < 1.0  # мм
 
 
+def test_returns_inlier_pairs_frame_px_to_reference_px(reference, detector):
+    frame, to_frame = camera_frame(reference, [(120, 80), (700, 110), (760, 540), (60, 500)])
+    found = detector.find(frame)
+    assert found is not None
+    assert len(found.frame_points_px) == len(found.board_points_px) >= 40  # min_inliers
+    assert found.px_per_mm == PX_PER_MM
+    for (x, y), board_px in zip(found.frame_points_px, found.board_points_px, strict=True):
+        expected = board_point_of(to_frame, x, y)  # мм
+        assert np.hypot(*(board_px / found.px_per_mm - expected)) < 3.0  # ransac_reproj_px
+
+
 def test_partial_view_sees_only_part_of_board(reference, detector):
     # кадр показує лише ліву половину дошки, збільшено
     frame, _ = camera_frame(reference, [(-100, -50), (1100, -50), (1100, 850), (-100, 850)])

@@ -67,7 +67,7 @@ def main() -> None:
         try:
             for n in itertools.count(1):
                 for pose in poses:
-                    frame = scanner.shoot(pose, speed)
+                    frame = scanner.shoot(pose, speed).image
                     found = detector.find(frame)
                     seen = [
                         int(c.id)
