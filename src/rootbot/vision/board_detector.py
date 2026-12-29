@@ -12,6 +12,7 @@
    неоднозначні пари;
 3. RANSAC-гомографія кадр -> мм дошки; пар, що з нею узгоджуються (inliers), має бути не менше
    min_inliers, і гомографія не вироджена — інакше «дошку не знайдено» (None).
+   Ці пари теж повертаються (для пози дошки через solvePnP).
 """
 
 from __future__ import annotations
@@ -41,6 +42,10 @@ class BoardHomography:
     to_board: Matrix  # 3x3: піксель кадру -> мм дошки
     frame_size: tuple[int, int]  # ширина, висота кадру, px
     board_size_mm: tuple[float, float]  # ширина, висота дошки, мм
+    # Пари, що узгоджуються з гомографією (inliers): рядок i — одна пляма дошки.
+    frame_points_px: npt.NDArray[np.float32]  # Nx2: де пляма на кадрі, px кадру
+    board_points_px: npt.NDArray[np.float32]  # Nx2: де та сама пляма на еталоні, px еталона
+    px_per_mm: float  # масштаб еталона: board_points_px / px_per_mm = мм дошки
 
     def to_board_mm(self, x: float, y: float) -> BoardPoint:
         """Піксель кадру -> точка на дошці, мм."""
@@ -137,7 +142,15 @@ class BoardDetector:
             return None
         to_board = np.diag([1 / self.px_per_mm, 1 / self.px_per_mm, 1.0]) @ to_ref
         h, w = frame.shape[:2]
-        return BoardHomography(to_board, (w, h), self.board_size_mm)
+        inliers = mask.ravel() == 1
+        return BoardHomography(
+            to_board,
+            (w, h),
+            self.board_size_mm,
+            src_points[inliers],
+            dst_points[inliers],
+            self.px_per_mm,
+        )
 
     def _features(self, image: npt.NDArray[np.uint8]) -> tuple[list[tuple[float, float]], Any]:
         gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if image.ndim == 3 else image
