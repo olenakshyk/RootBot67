@@ -23,6 +23,7 @@ const NODES = {
 };
 
 const STEPS = {
+  "preparation: looking for the supply": "Looking for the supply",
   "birdsong: scanning the board": "Looking over the board",
   "birdsong: scored": "Birdsong scoring",
   daylight: "Reading the order card",
@@ -54,6 +55,29 @@ export function Starting() {
       <${Icon} name="gear" class="busy-art spin" />
       <h3>The bot is getting ready</h3>
       <p class="lead">It connects to the camera and the arm. The first turn starts when you press Start bot turn.</p>
+    </div>
+  `;
+}
+
+// Перед першим ходом (FindSupply): люди ставлять воїнів запасу збоку, рука дивиться, де вони.
+// Де саме ставити — у state.message («For the players»); не знайшла — причина в state.error.
+export function SupplyPlacement({ state, sender }) {
+  return html`
+    <div class="center">
+      <h3>${state.error ? "The bot can't find the supply" : "Set up the supply"}</h3>
+      ${state.error && html`<p class="error-detail" role="alert">Error: ${state.error}</p>`}
+      <p class="lead">
+        The supply is every bot warrior that is not on the map. The side is the one without the ROOT logo.
+        The arm looks there when you continue: keep your hands away.
+      </p>
+      <${SendButton}
+        label=${state.error ? "Look again" : "Warriors placed"}
+        busyLabel="Looking"
+        inflight=${sender.inflight}
+        busy=${sender.busy}
+        onClick=${() => !sender.busy && sender.send("supply-ready")}
+      />
+      ${sender.error && html`<p class="send-error" role="alert">${sender.error}</p>`}
     </div>
   `;
 }

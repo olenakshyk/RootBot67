@@ -19,16 +19,13 @@ source -> вниз до approach, повільно до grasp -> закрити 
 
 Manipulator — інтерфейс (як Arm, Gripper): ArmManipulator рухає руку, MockManipulator
 (robot.mock: true) лише пише задачу в лог. Orchestrator не знає, який із них.
-
-Запас (SUPPLY) поки не переноситься: його точку має дати камера, як для галявини (Detector бачить
-планшет фракції, MovePlanner обирає кота й вільне місце), тоді задача прийде з двома точками.
 """
 
 from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from typing import Literal, Protocol
+from typing import Protocol
 
 from rootbot.common.errors import FatalError
 from rootbot.common.types import BoardPoint, PieceKind, Pose
@@ -38,8 +35,6 @@ from rootbot.robot.transforms import board_point_to_pos_in_base
 
 log = logging.getLogger(__name__)
 
-SUPPLY: Literal["supply"] = "supply"  # запас на планшеті фракції бота
-Location = BoardPoint | Literal["supply"]
 TOOL_DOWN = (180.0, 0.0)  # roll, pitch: інструмент дивиться вниз
 
 
@@ -47,13 +42,13 @@ TOOL_DOWN = (180.0, 0.0)  # roll, pitch: інструмент дивиться �
 class PieceMoveTask:
     """Перенести одну фігурку."""
 
-    source: Location  # звідки взяти: мм у системі дошки, або SUPPLY
-    target: Location  # куди поставити: мм у системі дошки, або SUPPLY
+    source: BoardPoint  # звідки взяти, мм у системі дошки (запас — поза дошкою)
+    target: BoardPoint  # куди поставити, мм у системі дошки
     kind: PieceKind = PieceKind.WARRIOR  # що переносимо: від цього, наскільки закривати гріппер
 
 
 class ManipulationError(RuntimeError):
-    """Задачу не можна виконати ще до руху: поза дошки невідома, точка запасу невідома."""
+    """Задачу не можна виконати ще до руху: поза дошки невідома, вид фігурки невідомий."""
 
 
 class PickError(RuntimeError):
@@ -116,13 +111,8 @@ class ArmManipulator:
         """Взяти фігурку в task.source і поставити в task.target. Усі перевірки — до руху."""
         if board_in_base is None:
             raise ManipulationError("board pose unknown: the last scan could not estimate it")
-        if SUPPLY in (task.source, task.target):
-            raise ManipulationError(
-                "supply point unknown: it must come from the camera like a clearing point"
-            )
         if task.kind not in self.s.close_position:
             raise ManipulationError(f"robot.grasp.close_position has no {task.kind.value}")
-        assert isinstance(task.source, BoardPoint) and isinstance(task.target, BoardPoint)
         lowest = min(self.s.grasp_mm, self.s.release_mm)
         for point in (task.source, task.target):
             pose = self._pose(point, lowest, board_in_base)

@@ -8,7 +8,8 @@
 - scan(None) — лише початкова поза (перша в бібліотеці);
 - NOT_VISIBLE — жадібно пози, що найбільше перекривають request.uncovered, поки є що додати;
 - інші причини (DISAGREE, LOW_CONFIDENCE, AFTER_BATTLES, NEEDS_SCAN) — пози, з яких вказані галявини
-  видно цілком; лише ті, що ще не використовувались у цьому огляді (той самий вид не допоможе).
+  видно цілком; лише ті, що ще не використовувались у цьому огляді (той самий вид не допоможе);
+- SUPPLY — одна поза, з якої видно найбільше request.area (місце збоку від дошки).
 Жодна поза не допомагає — порожній список кадрів, Orchestrator більше не перепитує.
 
 Пози бібліотеки — відносно дошки (robot/scan_poses.py). У систему основи їх переводить поза дошки
@@ -35,10 +36,11 @@ from datetime import datetime
 from pathlib import Path
 
 import cv2
+import numpy as np
 import yaml
 
 from rootbot.common.errors import FatalError
-from rootbot.common.types import ClearingId, Pose
+from rootbot.common.types import BoardPoint, BoardRect, ClearingId, Pose
 from rootbot.config import ROOT
 from rootbot.robot.arm import Arm, UnreachableError
 from rootbot.robot.scan_poses import ScanPose, ScanPoseLibrary, load_scan_poses, pose_to_list
@@ -112,6 +114,9 @@ class Scanner:
         """Пози для огляду чи перегляду (рука не рухається)."""
         if request is None:
             poses = [self.poses[0]]
+        elif request.area is not None:
+            area = request.area
+            poses = [max(self.poses, key=lambda p: _overlap(p.sees, area))]
         elif RecheckReason.NOT_VISIBLE in request.reasons and request.uncovered is not None:
             poses = self._covering(request.uncovered)
         else:
@@ -193,6 +198,12 @@ class Scanner:
             yaml.safe_dump(meta, allow_unicode=True), encoding="utf-8"
         )
         log.debug(f"scan: {len(frames)} frames saved to {self.frames_dir}/{name}_*")
+
+
+def _overlap(sees: list[BoardPoint], area: BoardRect) -> float:
+    """Яку площу area видно з пози, мм²."""
+    quads = [np.array([(p.x, p.y) for p in q], np.float32) for q in (sees, area.corners())]
+    return float(cv2.intersectConvexConvex(*quads)[0])
 
 
 def create_scanner(cfg: dict, arm: Arm, camera: Camera, frames_dir: Path | None = None) -> Scanner:

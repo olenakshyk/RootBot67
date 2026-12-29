@@ -93,7 +93,7 @@ class BoardHomography:
 
 
 class BoardDetector:
-    """Шукає одну дошку (або планшет бота) за її еталоном."""
+    """Шукає дошку за її еталоном."""
 
     def __init__(
         self,

@@ -1,13 +1,15 @@
 """Застосунок оператора без руки й камери: HTTP API + сторінка + несправжній бот.
 
 Для роботи над інтерфейсом (#26). Замість Orchestrator симулятор відповідає на сигнали
-тими самими кроками й текстами, що й справжній, і проходить усі екрани по колу:
+тими самими кроками й текстами, що й справжній. Спершу підготовка (розмістити запас), далі
+всі екрани по колу:
 «Хід бота» -> огляд дошки -> карта наказу -> кубики (кидає бот) -> люди знімають втрати -> рух,
 набір -> Вечір -> знову «Хід бота».
 Карта без вартості крафту: після набору бот просить наступну карту (День заново), а коли Розклад
 скінчився, іде до Вечора.
-З --fail набір один раз «ламається» й чекає допомоги (AUT-7), з --vagabond захищається Бродяга
-(застосунок питає його мечі), з --manual-dice кубики вводять люди (game.dice: manual).
+З --fail запас знаходиться лише з другого разу, а набір один раз «ламається» й чекає допомоги
+(AUT-7), з --vagabond захищається Бродяга (застосунок питає його мечі), з --manual-dice кубики
+вводять люди (game.dice: manual).
 Бот виграє, щойно набере game.win_points; --score N дає йому N ПО на старті, щоб швидко дійти
 до кінця гри. «Play again» починає нову партію.
 
@@ -34,6 +36,7 @@ from rootbot.app.operator_ui import (
     OperatorServer,
     OrderCardRevealed,
     Phase,
+    SupplyReady,
     WaitingFor,
     YourTurn,
 )
@@ -48,7 +51,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--port", type=int, help="instead of operator_server.port")
     ap.add_argument("--delay", type=float, default=2, help="how long each fake step takes, s")
-    ap.add_argument("--fail", action="store_true", help="fail once while recruiting, wait for help")
+    ap.add_argument("--fail", action="store_true", help="fail once: finding the supply, recruiting")
     ap.add_argument("--vagabond", action="store_true", help="the Vagabond defends in the battle")
     ap.add_argument("--manual-dice", action="store_true", help="the operator enters the roll")
     ap.add_argument("--score", type=int, default=0, help="bot's VP at the start of each game")
@@ -81,6 +84,16 @@ def main() -> None:
 
     def idle() -> None:
         status(step="idle", waiting_for=WaitingFor.YOUR_TURN, phase=None)
+
+    def prepare(error: str | None = None) -> None:
+        edge_cm = cfg["supply"]["table_edge_mm"] / 10
+        status(
+            step="preparation: place the supply",
+            waiting_for=WaitingFor.SUPPLY,
+            message="Place the supply warriors to the left of the arm, in one group,"
+            f" at least {edge_cm:g} cm from the table edge.",
+            error=error,
+        )
 
     schedule_size = cfg["game"]["evening"]["schedule_size"]
     turn = {"cards_used": 0, "card": None, "losses": False}  # що вже було в цьому ході
@@ -136,9 +149,9 @@ def main() -> None:
     api = start_operator_api(server, cfg)
     print(f"http://localhost:{api.port}/  (Ctrl+C to stop)")
     time.sleep(args.delay)  # «starting»: бот підключає камеру й руку
-    idle()
+    prepare()
 
-    failed = False
+    failed = supply_failed = False
     try:
         while True:
             signal = server.next_signal()  # сервер сам відкидає сигнали не в час (409)
@@ -150,10 +163,19 @@ def main() -> None:
 
             if isinstance(signal, NewGame):
                 new_scores()
-                failed = False
+                failed = supply_failed = False
                 server.reset_status()
                 time.sleep(args.delay)  # «starting»
-                idle()
+                prepare()
+            elif isinstance(signal, SupplyReady):
+                step("preparation: looking for the supply", error=None)
+                if args.fail and not supply_failed:
+                    supply_failed = True
+                    reach_cm = cfg["supply"]["reach_mm"] / 10
+                    prepare(f"no bot warriors seen within {reach_cm:g} cm to the left of the board")
+                else:
+                    status(message="")
+                    idle()
             elif isinstance(signal, EndGame):
                 game_over(None)
             elif isinstance(signal, BonusScore):

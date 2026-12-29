@@ -161,6 +161,13 @@ board:
   max_shift_mm: 3            # board pose changed more than this since the last scan -> tell the operator
   warp_px_per_mm: 2
 
+supply:                      # the bot's warriors not on the map: a group of them on the table left of the board
+  reach_mm: 150              # how far left of the board they are looked for (camera view, arm workspace) - TBD
+  group_gap_mm: 60           # warriors closer than this are one group; the largest group is the supply
+  margin_mm: 50              # supply zone = rectangle round the group, wider by this on every side
+  spacing_mm: 30             # min distance between warrior centres when MovePlanner places one in the zone (piece + gripper fingers) - TBD
+  table_edge_mm: 100         # the operator app asks people to keep the group this far from the table edge
+
 vision:
   piece_model:               # vision/piece_detector_model.py; created once at startup
     type: yolo               # yolo | stub (finds nothing; no weights or torch needed)

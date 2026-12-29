@@ -7,10 +7,11 @@ from rootbot.app.collisions.piece_on_map import PieceOnMap
 from rootbot.common.errors import FatalError
 from rootbot.common.types import BoardPoint, ClearingId, Faction, PieceKind
 from rootbot.game.state import BOT
-from rootbot.robot.manipulator import SUPPLY, PieceMoveTask
+from rootbot.robot.manipulator import PieceMoveTask
 from rootbot.vision.observation import BoardObservation, PiecePosition
 
 C1, C2 = ClearingId(1), ClearingId(2)
+SUPPLY_SPOT = BoardPoint(-50, 200)  # місце в запасі на столі, поза дошкою
 BOARD_MM = (570.0, 440.0)
 MATCH_MM = 15
 SIZES_MM = {kind: (16.0, 16.0) for kind in PieceKind} | {PieceKind.KEEP: (17.0, 18.0)}
@@ -86,28 +87,28 @@ def test_move_carries_the_cat_between_clearings():
 def test_move_matches_a_shifted_cat():
     seen, picked = BoardPoint(50, 50), BoardPoint(53, 48)
     m = board_map({C1: {BOT: [seen]}})
-    m.move(PieceMoveTask(picked, SUPPLY), C1, None)
+    m.move(PieceMoveTask(picked, SUPPLY_SPOT), C1, None)
     assert m.pieces_on(C1) == [] and centers(m) == []
 
 
 def test_move_takes_the_nearest_cat():
     near, far = BoardPoint(52, 50), BoardPoint(62, 50)
     m = board_map({C1: {BOT: [far, near]}})
-    m.move(PieceMoveTask(BoardPoint(50, 50), SUPPLY), C1, None)
+    m.move(PieceMoveTask(BoardPoint(50, 50), SUPPLY_SPOT), C1, None)
     assert m.pieces_on(C1) == [cat(far)]
 
 
 def test_move_keeps_pieces_farther_than_match_mm():
     far = BoardPoint(50 + MATCH_MM + 1, 50)
     m = board_map({C1: {BOT: [far]}})
-    m.move(PieceMoveTask(BoardPoint(50, 50), SUPPLY), C1, None)
+    m.move(PieceMoveTask(BoardPoint(50, 50), SUPPLY_SPOT), C1, None)
     assert m.pieces_on(C1) == [cat(far)]
 
 
 def test_move_from_supply_adds_a_cat():
     target = BoardPoint(310, 40)
     m = board_map({C2: {}})
-    m.move(PieceMoveTask(SUPPLY, target), None, C2)
+    m.move(PieceMoveTask(SUPPLY_SPOT, target), None, C2)
     assert m.pieces_on(C2) == [cat(target)]
 
 

@@ -18,6 +18,7 @@
 | `your_turn()` | `YourTurn` | почати хід бота; під час ходу — «я допоміг, продовжуй» | [AUT-4](../autonomy.md#aut-4), [AUT-7](../autonomy.md#aut-7) |
 | `end_game()` | `EndGame` | кінець партії | [AUT-6](../autonomy.md#aut-6) |
 | `new_game()` | `NewGame` | «Play again» після кінця гри: нова партія без перезапуску програми | — |
+| `supply_ready()` | `SupplyReady` | підготовка до гри: воїнів запасу розміщено, рука може подивитися | — |
 | `bonus_score(reason)` | `BonusScore` | ПО бота між ходами (`BonusReason`): `card_given` — гравець мав би дати боту карту (Poor Manual Dexterity); `brutal_tactics` — гравець напав на бота й скинув Brutal Tactics; `stand_and_deliver` — гравець зіграв проти бота Stand and Deliver! | [AUT-5](../autonomy.md#aut-5) (`card_given`) |
 | `order_card(card)` | `OrderCardRevealed` | відкрита карта наказу: масть + вартість крафту | [AUT-1](../autonomy.md#aut-1) |
 | `dice_rolled(rolls, vagabond_swords, armorers=, sappers=)` | `DiceRolled` | кидок кубиків бою (кидок бота, підтверджений застосунком, або введений людиною) і карти захисника (Armorers, Sappers) | [AUT-2](../autonomy.md#aut-2), [AUT-3](../autonomy.md#aut-3) |
@@ -40,6 +41,7 @@ FastAPI + uvicorn у фоновому потоці програми (`main` за
 | `POST /signals/your-turn` | `your_turn()` | — | `202` |
 | `POST /signals/end-game` | `end_game()` | — | `202` |
 | `POST /signals/new-game` | `new_game()` | — | `202` |
+| `POST /signals/supply-ready` | `supply_ready()` | — | `202` |
 | `POST /signals/bonus-score` | `bonus_score(reason)` | `{"reason": "brutal_tactics"}` | `202` |
 | `POST /signals/order-card` | `order_card(card)` | `{"suit": "fox", "craft_cost": ["mouse", "mouse"]}` | `202` |
 | `POST /signals/dice` | `dice_rolled(rolls, vagabond_swords, armorers=, sappers=)` | `{"rolls": [3, 0], "vagabond_swords": null, "armorers": false, "sappers": false}` | `202` |
@@ -82,7 +84,7 @@ FastAPI + uvicorn у фоновому потоці програми (`main` за
 Застосунок вибирає екран лише за полями; `step` — підпис для людини, застосунок його не розбирає (зміна тексту
 кроку в Python сторінку не ламає).
 
-- `waiting_for` — `your_turn` / `order_card` / `dice` / `new_game` (після кінця гри) або `null`: бот зайнятий.
+- `waiting_for` — `supply` (підготовка до гри) / `your_turn` / `order_card` / `dice` / `new_game` (після кінця гри) або `null`: бот зайнятий.
 - Ключі `scores` — значення `Faction` (`marquise_bot`, `eyrie`, `alliance`, `vagabond`).
 - `phase` — фаза ходу бота: `birdsong` / `daylight` / `evening`; `null` — не його хід.
 - `day_again` — поки бот чекає карту наказу: День почався заново, бо попередня карта була без вартості крафту.
@@ -124,11 +126,11 @@ FastAPI + uvicorn у фоновому потоці програми (`main` за
 | ID | Вимога |
 | --- | --- |
 | FR-S1 | Приймає сигнали з таблиці вище (за правилом FR-S5) й передає їх `Orchestrator` у порядку надходження. |
-| FR-S2 | На запит віддає поточний стан (`BotStatus`): `step`, `waiting_for` (`WaitingFor`: `your_turn` / `order_card` / `dice` / `new_game`, або порожнє — бот зайнятий), `scores`, `message`, `error`, `phase`, `day_again`, `stuck_on`, `game_over`, `battle`, `winner`, `notice`, `cards_left`. |
+| FR-S2 | На запит віддає поточний стан (`BotStatus`): `step`, `waiting_for` (`WaitingFor`: `supply` / `your_turn` / `order_card` / `dice` / `new_game`, або порожнє — бот зайнятий), `scores`, `message`, `error`, `phase`, `day_again`, `stuck_on`, `game_over`, `battle`, `winner`, `notice`, `cards_left`. |
 | FR-S3 | `waiting_for` підказує застосунку, яку кнопку чи форму показати зараз. |
 | FR-S4 | Можлива фізична червона кнопка (ESP32), що надсилає ті самі сигнали ([ADR 0006](../decisions/0006-operator-app.md)). |
-| FR-S5 | Приймає лише сигнал, якого бот чекає зараз: `EndGame` — завжди; `WaitingFor.YOUR_TURN` → `YourTurn`, `BonusScore` (лише в хід людей); `ORDER_CARD` → `OrderCardRevealed`; `DICE` → `DiceRolled`; `NEW_GAME` → `NewGame`. Будь-який інший сигнал (зокрема коли `waiting_for` порожнє, бот зайнятий) відхиляє з `SignalRejected` — застосунок отримує помилку. |
-| FR-S6 | Прийнявши `YourTurn`, `OrderCardRevealed`, `DiceRolled` чи `NewGame`, одразу ставить `waiting_for = None`: повторне натискання (подвійний тап) відхиляється. Перевірка, постановка в чергу й скидання — одна атомарна дія під замком. |
+| FR-S5 | Приймає лише сигнал, якого бот чекає зараз: `EndGame` — завжди; `WaitingFor.SUPPLY` → `SupplyReady`; `YOUR_TURN` → `YourTurn`, `BonusScore` (лише в хід людей); `ORDER_CARD` → `OrderCardRevealed`; `DICE` → `DiceRolled`; `NEW_GAME` → `NewGame`. Будь-який інший сигнал (зокрема коли `waiting_for` порожнє, бот зайнятий) відхиляє з `SignalRejected` — застосунок отримує помилку. |
+| FR-S6 | Прийнявши `SupplyReady`, `YourTurn`, `OrderCardRevealed`, `DiceRolled` чи `NewGame`, одразу ставить `waiting_for = None`: повторне натискання (подвійний тап) відхиляється. Перевірка, постановка в чергу й скидання — одна атомарна дія під замком. |
 | FR-S7 | `dice_rolled` перевіряє кидок до черги: рівно два цілі значення `0..die_max` (`game.die_max` у конфігу; список із JSON стає кортежем), `vagabond_swords` — порожнє або ціле `>= 0`; якщо в стані є кидок бота (`battle.rolls`), кидок має з ним збігатися. Некоректний кидок відхиляє з `InvalidSignal` (підклас `SignalRejected`, HTTP → `422`). |
 | FR-S8 | Карта наказу коректна ще до черги: `OrderCard` сам перевіряє, що масть не `ANY` (це лише «?» у вартості крафту), а у вартості крафту немає `BIRD` і така вартість є в колоді (`craft_cost_in_deck`) (`ValueError`, HTTP → `422`). |
 | FR-S9 | `GET /meta` віддає довідники (масті, символи вартості крафту, найбільшу вартість, фракції, `die_max`), щоб застосунок не повторював їх. |
@@ -150,6 +152,7 @@ FastAPI + uvicorn у фоновому потоці програми (`main` за
 | Стан | Екран | Що робить людина |
 | --- | --- | --- |
 | `step: "starting"` (стан за замовчуванням) | бот готується | нічого |
+| `waiting_for: "supply"` | підготовка: розмістити воїнів запасу (де саме — у `message`); з `error` — бот їх не знайшов | ставить воїнів, «Warriors placed» (після помилки «Look again») → `supply-ready` |
 | `waiting_for: "your_turn"`, без `phase` і `error` | хід людей | «Start bot turn» → `your-turn` |
 | `waiting_for: "your_turn"`, `phase` без `error` | після боїв: зняти свої втрати (що кому — у `message`) | «Pieces removed, continue» → `your-turn` |
 | `waiting_for: "your_turn"`, `stuck_on` | потрібна допомога (AUT-7) | доробляє крок руками, «Continue the turn» → `your-turn` |
@@ -173,5 +176,5 @@ FastAPI + uvicorn у фоновому потоці програми (`main` за
 однією дугою (CSS `@property` і `sin()`/`cos()`; у старих браузерах просто без анімації).
 
 Без руки й камери: `python scripts/serve_operator_app.py [--fail] [--vagabond] [--manual-dice] [--score N]`,
-несправжній бот проходить усі екрани (`--fail`: збій під час набору, `--vagabond`: захищається Бродяга,
+несправжній бот проходить усі екрани (`--fail`: запас знайдено з другого разу і збій під час набору, `--vagabond`: захищається Бродяга,
 `--manual-dice`: кубики вводять люди, `--score 27`: швидко до перемоги).

@@ -17,6 +17,7 @@ from rootbot.app.operator_ui import (
     OperatorServer,
     OrderCardRevealed,
     Phase,
+    SupplyReady,
     WaitingFor,
     YourTurn,
 )
@@ -94,6 +95,15 @@ def test_new_game_only_after_game_over(client, server):
     assert client.post("/signals/new-game").status_code == 202
     assert client.post("/signals/new-game").status_code == 409  # подвійний тап
     assert signals(server) == [NewGame()]
+
+
+def test_supply_ready_only_while_waiting_for_the_supply(client, server):
+    assert client.post("/signals/supply-ready").status_code == 409
+    waiting(server, WaitingFor.SUPPLY)
+    assert client.get("/state").json()["waiting_for"] == "supply"
+    assert client.post("/signals/supply-ready").status_code == 202
+    assert client.post("/signals/supply-ready").status_code == 409  # подвійний тап
+    assert signals(server) == [SupplyReady()]
 
 
 def test_signal_not_awaited_is_409(client, server):
@@ -272,7 +282,13 @@ def test_openapi_snapshot():
 
 def test_openapi_has_exact_values():
     schemas = create_app(OperatorServer(die_max=3)).openapi()["components"]["schemas"]
-    assert schemas["WaitingFor"]["enum"] == ["your_turn", "order_card", "dice", "new_game"]
+    assert schemas["WaitingFor"]["enum"] == [
+        "supply",
+        "your_turn",
+        "order_card",
+        "dice",
+        "new_game",
+    ]
     assert schemas["Faction"]["enum"] == [f.value for f in Faction]
 
 

@@ -6,7 +6,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from rootbot.common.types import BoardPoint, ClearingId, Faction, PieceKind, Pose
+from rootbot.common.errors import TemporaryError
+from rootbot.common.types import BoardPoint, BoardRect, ClearingId, Faction, PieceKind, Pose
 from rootbot.game.board import load_board
 from rootbot.game.state import BOT
 from rootbot.vision.board_detector import BoardHomography
@@ -138,6 +139,32 @@ def test_piece_just_outside_the_circle_goes_to_the_nearest_clearing():
 def test_piece_outside_the_board_gets_no_clearing():
     obs, _ = scan_and_detect(detector([view()], [[box_at(BoardPoint(5, 560))]]))
     assert all(pieces == {} for pieces in obs.pieces.values())
+
+
+def test_supply_is_only_bot_warriors_inside_the_area():
+    v = view(x0=-200)
+    area = BoardRect(-150, 0, 0, 440)
+    cat = BoardPoint(-50, 100)
+    boxes = [
+        box_at(cat, v=v),
+        box_at(BoardPoint(-180, 100), v=v),  # далі за area
+        box_at(near(C1), v=v),  # на дошці
+        box_at(BoardPoint(-60, 200), EYRIE, v=v),
+        box_at(BoardPoint(-60, 250), kind=PieceKind.KEEP, v=v),
+        box_at(BoardPoint(-60, 300), conf=0.2, v=v),
+    ]
+    assert detector([v], [boxes]).find_supply(FRAME, area) == [cat]
+
+
+def test_supply_keeps_known_cats_the_frame_does_not_see():
+    hidden, gone = BoardPoint(-50, -30), BoardPoint(-50, 100)
+    d = detector([view(x0=-200)], [[]])  # кадр бачить y від 0
+    assert d.find_supply(FRAME, BoardRect(-150, -50, 0, 440), [hidden, gone]) == [hidden]
+
+
+def test_supply_without_the_board_on_the_frame_is_an_error():
+    with pytest.raises(TemporaryError, match="board not found"):
+        detector([None], []).find_supply(FRAME, BoardRect(-150, 0, 0, 440))
 
 
 def test_score_marker_on_the_board_gets_no_clearing():

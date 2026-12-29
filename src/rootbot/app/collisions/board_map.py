@@ -66,9 +66,9 @@ class BoardMap:
         """Рука виконала task: на галявині source прибрано кота, найближчого до task.source в
         межах match_mm (огляд міг трохи зсунути ту саму фігурку), на галявині target з'являється
         кіт у task.target. None — кінець поза галявинами: запас або доріжка рахунку."""
-        if source is not None and isinstance(task.source, BoardPoint):
+        if source is not None:
             self._release(source, task.source)
-        if target is not None and isinstance(task.target, BoardPoint):
+        if target is not None:
             self._add(target, self.piece_at(PieceKind.WARRIOR, task.target))
 
     def piece_at(self, kind: PieceKind, point: BoardPoint) -> PieceOnMap:

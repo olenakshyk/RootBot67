@@ -35,6 +35,9 @@ flowchart TD
     root["<b>→</b><br/><small>root</small>"]:::control
     signals["ReadSignals"]:::action
     whatNow["<b>?</b><br/><small>what now</small>"]:::control
+    preparation["<b>→</b><br/><small>preparation</small>"]:::control
+    noZone(["NoSupplyZone?"]):::condition
+    findSupply["FindSupply"]:::action
     botTurn["<b>→</b><br/><small>bot turn</small>"]:::control
     turnRequested(["TurnRequested?"]):::condition
     turn["<b>?</b><br/><small>turn</small>"]:::control
@@ -48,9 +51,12 @@ flowchart TD
 
     root --- signals
     root --- whatNow
+    whatNow --- preparation
     whatNow --- botTurn
     whatNow --- bonusScore
     whatNow --- idle
+    preparation --- noZone
+    preparation --- findSupply
     botTurn --- turnRequested
     botTurn --- turn
     turn --- steps
@@ -67,8 +73,10 @@ flowchart TD
 ```
 
 
-- `what now`: хід бота, якщо його попросили → ПО між ходами («Карту дано», Brutal Tactics, Stand and Deliver!), якщо
-  є → інакше `Idle` (чекати «Хід бота»).
+- `preparation`: поки зони запасу немає (початок партії), `FindSupply` чекає, доки люди розмістять воїнів, і шукає
+  їх; не знайшов — причина в стані й знову чекати.
+- `what now`: підготовка → хід бота, якщо його попросили → ПО між ходами («Карту дано», Brutal Tactics, Stand and
+  Deliver!), якщо є → інакше `Idle` (чекати «Хід бота»).
 - `turn`: якщо хід дав `FAILURE` — люди набрали 30 ПО (`NobodyWon?`), бот набрав 30 ПО, щойно їх додано (`↻ N`
   тоді не повторює крок), або впав крок без повтору (`StartTurn`,
   `WaitOrderCard`), - `AbortTurn` відправляє руку в home після кінця гри, а інакше лише піднімає її (збій руки - лише в

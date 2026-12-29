@@ -14,7 +14,15 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import Enum
 
-from rootbot.common.types import BoardPoint, ClearingId, Faction, PieceCounts, PieceKind, Pose
+from rootbot.common.types import (
+    BoardPoint,
+    BoardRect,
+    ClearingId,
+    Faction,
+    PieceCounts,
+    PieceKind,
+    Pose,
+)
 from rootbot.vision.board_mask import BoardMask
 
 
@@ -49,6 +57,7 @@ class RecheckReason(Enum):
     LOW_CONFIDENCE = "low confidence"  # рамки з впевненістю нижче sure_confidence
     AFTER_BATTLES = "after battles"  # після битв: фігурки на галявинах змінились
     NEEDS_SCAN = "needs scan"  # планувальнику бракує даних про галявину
+    SUPPLY = "supply"  # коти бота в запасі, поза дошкою (RecheckRequest.area)
 
 
 @dataclass(frozen=True)
@@ -60,3 +69,4 @@ class RecheckRequest:
     clearings: list[ClearingId]
     reasons: list[RecheckReason]
     uncovered: BoardMask | None = None  # для NOT_VISIBLE: яку частину дошки ще не видно
+    area: BoardRect | None = None  # для SUPPLY: де дивитися, мм дошки

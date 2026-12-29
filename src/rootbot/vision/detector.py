@@ -26,17 +26,30 @@
 get_final_pose_estimation один раз на detect() і заново на refine() -> BoardObservation.board_pose
 (None, якщо оцінити не вдалося).
 
-Ще не зроблено: маркери рахунку -> scores, запас котів на планшеті бота.
+Запас котів бота на столі збоку від дошки — окремий погляд: find_supply(frame, area).
+
+Ще не зроблено: маркери рахунку -> scores.
 """
 
 from __future__ import annotations
 
 import logging
 from collections import Counter
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field, replace
 
-from rootbot.common.types import BoardPoint, ClearingId, Faction, PieceCounts, PieceKind, Pose
+from rootbot.common.errors import TemporaryError
+from rootbot.common.types import (
+    BoardPoint,
+    BoardRect,
+    ClearingId,
+    Faction,
+    PieceCounts,
+    PieceKind,
+    Pose,
+)
 from rootbot.game.board import Board
+from rootbot.game.state import BOT
 from rootbot.vision.board_detector import BoardDetector, BoardHomography, create_board_detector
 from rootbot.vision.board_mask import BoardMask
 from rootbot.vision.board_pose import (
@@ -182,6 +195,24 @@ class Detector:
         copy.board_pose = self._board_pose() or observation.board_pose
         return copy, recheck
 
+    # --- запас ---
+
+    def find_supply(
+        self, frame: ScanFrame, area: BoardRect, known: Sequence[BoardPoint] = ()
+    ) -> list[BoardPoint]:
+        """Воїни бота в area (мм дошки, поза дошкою): точки основ з одного кадру; усе за межами
+        area відкидається. Відомі місця known, яких кадр не бачить, лишаються.
+        TemporaryError — на кадрі немає дошки."""
+        views = self._find_boards([frame])
+        if not views:
+            raise TemporaryError("board not found on the frame")
+        seen = [
+            point
+            for _, box, point in self._boxes_in_mm(views)
+            if (box.faction, box.kind) == (BOT, PieceKind.WARRIOR) and area.contains(point)
+        ]
+        return seen + [p for p in known if not views[0].homography.sees(p)]
+
     # --- цілі огляду ---
 
     def board_mask(self) -> BoardMask:
@@ -259,25 +290,25 @@ class Detector:
         return {c.id for c in self.board.clearings.values() if view.sees(c.center, c.radius_mm)}
 
     def _locate_pieces(self, views: list[View]) -> list[_Located]:
-        """Модель на всіх кадрах одним викликом -> рамки на дошці, по галявинах."""
-        boxes = self.model.detect([v.frame.image for v in views])
+        """Рамки на дошці, по галявинах."""
         located = []
+        for i, box, point in self._boxes_in_mm(views):
+            if box.faction is None or box.kind not in ON_CLEARINGS:
+                continue  # нічиє (кубик) або маркер рахунку: не фігурка на галявині
+            clearing = self._clearing_at(point)
+            if clearing is not None:
+                located.append(_Located(i, clearing, box.faction, box.kind, point, box.confidence))
+        return located
+
+    def _boxes_in_mm(self, views: list[View]) -> Iterator[tuple[int, PieceBox, BoardPoint]]:
+        """Модель на всіх кадрах одним викликом: номер кадру, рамка, точка її основи в мм дошки.
+        Рамки на пальцях гріппера й непевні відкинуто."""
+        boxes = self.model.detect([v.frame.image for v in views])
         for i, (v, frame_boxes) in enumerate(zip(views, boxes, strict=True)):
             h, w = v.frame.image.shape[:2]
             for box in frame_boxes:
-                if self._on_fingers(box, w, h):
-                    continue
-                if box.faction is None or box.confidence < self.min_confidence:
-                    continue  # нічиє (кубик) — не фігурка на галявині
-                if box.kind not in ON_CLEARINGS:
-                    continue  # маркер рахунку стоїть на доріжці рахунку
-                point = v.homography.to_board_mm(*box.base_px())
-                clearing = self._clearing_at(point)
-                if clearing is not None:
-                    located.append(
-                        _Located(i, clearing, box.faction, box.kind, point, box.confidence)
-                    )
-        return located
+                if box.confidence >= self.min_confidence and not self._on_fingers(box, w, h):
+                    yield i, box, v.homography.to_board_mm(*box.base_px())
 
     def _on_fingers(self, box: PieceBox, w: int, h: int) -> bool:
         """Центр рамки в зоні пальців гріппера (vision.finger_zone)."""

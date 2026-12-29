@@ -22,6 +22,10 @@ update, вдале переміщення руки -> move. Після невд�
 спершу виконує вже сплановані переміщення, потім частковий огляд цієї галявини, як після боїв.
 Не знає її й після огляду — звичайний невдалий крок: повтори, потім людина (RetryOrAskHuman).
 
+Підготовка (FindSupply): перед першим ходом люди розміщують воїнів запасу ліворуч від дошки,
+рука дивиться туди, і зона запасу лишається тією самою на всю партію (MovePlanner.supply_zone).
+Котів у ній бот переглядає на початку кожного свого ходу.
+
 Кубики бою (game.dice): software — кидає бот (кидок у BattleInfo.rolls, застосунок його показує й
 підтверджує); manual — кидок вводить людина в застосунку.
 """
@@ -31,14 +35,14 @@ from __future__ import annotations
 import logging
 import random
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 
 import py_trees
 from py_trees.common import Status
 
 from rootbot.app.collisions.board_map import BoardMap
-from rootbot.app.move_planner import ClearingNeedsScan, MovePlanner
+from rootbot.app.move_planner import SUPPLY, ClearingNeedsScan, MovePlanner, supply_zone_of
 from rootbot.app.operator_ui import (
     ANSWERS,
     BattleInfo,
@@ -50,11 +54,20 @@ from rootbot.app.operator_ui import (
     OperatorServer,
     OrderCardRevealed,
     Phase,
+    SupplyReady,
     WaitingFor,
     YourTurn,
 )
 from rootbot.common.errors import FatalError, TemporaryError
-from rootbot.common.types import BonusReason, ClearingId, Faction, OrderCard, Pose
+from rootbot.common.types import (
+    BoardPoint,
+    BoardRect,
+    BonusReason,
+    ClearingId,
+    Faction,
+    OrderCard,
+    Pose,
+)
 from rootbot.game import marquise_bot as bot
 from rootbot.game.actions import Battle, BattleResult, Move, Recruit, Score
 from rootbot.game.board import Board
@@ -87,6 +100,7 @@ class TurnContext:
 
     state: GameState  # один на всю партію, щоходу оновлюється з камери (GameState.update)
     # сигнали
+    supply_ready: bool = False  # підготовка: воїнів запасу розміщено
     turn_requested: bool = False
     resume: bool = False  # «Хід бота» під час ходу: людина допомогла, продовжити
     waiting_for: WaitingFor | None = None  # запит до людини, відповідь на який ще не прочитано
@@ -135,6 +149,8 @@ class Orchestrator:
         self.board = board
         self.board_map = board_map  # що де стоїть на дошці; змінює лише Orchestrator
         self.game: dict = cfg["game"]  # параметри бота: game.birdsong, game.move, ...
+        self.supply: dict = cfg["supply"]
+        self.mock: bool = cfg["robot"].get("mock", False)
         self.planner = planner
         self.manipulator = manipulator
         self.server = server
@@ -245,8 +261,16 @@ class Orchestrator:
                 retry(ScoreBetweenTurns(self)),
             ],
         )
+        preparation = py_trees.composites.Sequence(
+            "preparation",
+            memory=False,
+            children=[
+                Check("NoSupplyZone?", lambda: self.planner.supply_zone is None),
+                FindSupply(self),
+            ],
+        )
         what_now = py_trees.composites.Selector(
-            "what now", memory=False, children=[bot_turn, bonus_score, Idle(self)]
+            "what now", memory=False, children=[preparation, bot_turn, bonus_score, Idle(self)]
         )
         return py_trees.composites.Sequence(
             "root", memory=False, children=[ReadSignals(self), what_now]
@@ -327,6 +351,46 @@ class Orchestrator:
             clearings=clearings,
         )
         self.planner.process(obs, clearings)
+
+    def find_supply(self) -> None:
+        """Знайти запас ліворуч від дошки: зона (supply_zone_of) на всю партію і коти в ній, потім
+        рука в home. TemporaryError — дошки чи котів не видно.
+
+        З robot.mock запас уявний: усі воїни бота рівно розставлені по всій смузі. Рука-мок котів
+        не переносить, тож на кадрах запас не змінювався б."""
+        strip = BoardRect(-self.supply["reach_mm"], 0, 0, self.board_map.map2d.board_size_mm[1])
+        if self.mock:
+            self.planner.supply_zone = strip
+            self.planner.process_supply([])
+            total = self.game["recruit"]["total_warriors"]
+            self.planner.process_supply(self.planner.supply_spots(total))
+            return
+        cats = self.look_for_supply(strip)
+        zone = supply_zone_of(cats, self.supply["group_gap_mm"], self.supply["margin_mm"])
+        if zone is None:
+            raise TemporaryError(
+                f"no bot warriors seen within {self.supply['reach_mm'] / 10:g} cm"
+                " to the left of the board"
+            )
+        self.arm.home()
+        self.planner.supply_zone = zone
+        self.planner.process_supply([cat for cat in cats if zone.contains(cat)])
+        log.info(f"supply: {len(self.planner.bot_positions[SUPPLY])} warriors in {zone}")
+
+    def scan_supply(self) -> None:
+        """Де зараз коти в зоні запасу (люди могли їх зачепити). З robot.mock запас уявний, він
+        лишається як є."""
+        zone = self.planner.supply_zone
+        if zone is not None and not self.mock:
+            known = self.planner.bot_positions[SUPPLY]
+            self.planner.process_supply(self.look_for_supply(zone, known))
+
+    def look_for_supply(
+        self, area: BoardRect, known: Sequence[BoardPoint] = ()
+    ) -> list[BoardPoint]:
+        """Один кадр з пози, що бачить найбільше area, -> коти бота в area."""
+        frames = self.scanner.scan(RecheckRequest([], [RecheckReason.SUPPLY], area=area))
+        return self.detector.find_supply(frames[0], area, known)
 
     def wait_for(self, what: WaitingFor, step: str, **changes: object) -> None:
         """Статус «чекаю людину»: що саме потрібно (what) і на якому кроці. Сервер чекає what раз
@@ -455,13 +519,17 @@ class Step(py_trees.behaviour.Behaviour):
             return Status.FAILURE
 
     def step_scanning_unknown_clearing(self) -> Status:
-        """step(); галявину, якої не знає MovePlanner, — оглянути й повторити step() раз."""
+        """step(); галявину (чи запас), якої не знає MovePlanner, — оглянути й повторити step()
+        раз."""
         try:
             return self.step()
         except ClearingNeedsScan as e:
             log.info(f"{self.name}: {e}, scanning it")
             self.o.run_arm_actions()
-            self.o.scan_clearings([e.clearing], RecheckReason.NEEDS_SCAN)
+            if e.clearing == SUPPLY:
+                self.o.scan_supply()
+            else:
+                self.o.scan_clearings([e.clearing], RecheckReason.NEEDS_SCAN)
             return self.step()
 
     def step(self) -> Status:
@@ -496,6 +564,8 @@ class ReadSignals(Step):
                     ctx.game_over = True
                 case NewGame():  # сервер приймає його лише після кінця гри
                     log.info("new game: ignored, this game is not over")
+                case SupplyReady():
+                    ctx.supply_ready = True
                 case BonusScore(reason=reason):
                     points = self.o.bonus_points[reason.value]
                     ctx.bonus_scores.append(bot.bonus_score(reason, points=points))
@@ -503,6 +573,36 @@ class ReadSignals(Step):
                     ctx.order_cards.append(card)
                 case DiceRolled():
                     ctx.dice.append(signal)
+        return Status.SUCCESS
+
+
+class FindSupply(Step):
+    """Підготовка до гри: люди розміщують воїнів запасу й підтверджують, рука шукає їх ліворуч від
+    дошки. Не знайшла (чи рука дала збій) — рука вгору, причина в error, і знову чекати людей."""
+
+    def step(self) -> Status:
+        o, ctx = self.o, self.o.ctx
+        if not ctx.supply_ready:
+            message = (
+                "Place the supply warriors to the left of the arm, in one group,"
+                f" at least {o.supply['table_edge_mm'] / 10:g} cm from the table edge."
+            )
+            o.wait_for(
+                WaitingFor.SUPPLY, "preparation: place the supply", message=message, error=ctx.error
+            )
+            return Status.RUNNING
+        ctx.supply_ready, ctx.error = False, None
+        o.status(step="preparation: looking for the supply", waiting_for=None, error=None)
+        try:
+            o.find_supply()
+        except FatalError:
+            raise
+        except Exception as e:
+            log.exception(f"{self.name}: failed")
+            ctx.error = str(e)
+            o.arm_or_report(o.arm.lift)
+            return Status.RUNNING
+        o.status(message="")
         return Status.SUCCESS
 
 
@@ -557,12 +657,20 @@ class StartTurn(Step):
 
 
 class ScanBoard(Step):
+    """Огляд дошки, потім погляд на запас; запасу не видно — лишаються відомі місця котів."""
+
     def step(self) -> Status:
         obs = self.o.observe_board()
         self.o.ctx.state.update(
             pieces=obs.pieces, keep_clearing=obs.keep_clearing, scores=obs.scores
         )
         self.o.planner.process(obs)
+        try:
+            self.o.scan_supply()
+        except FatalError:
+            raise
+        except Exception as e:
+            log.warning(f"supply: {e}; keeping the known positions")
         return Status.SUCCESS
 
 

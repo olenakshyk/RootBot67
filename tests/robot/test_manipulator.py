@@ -9,7 +9,6 @@ from rootbot.config import load_config
 from rootbot.robot.arm import BelowFloorError, MockArm
 from rootbot.robot.gripper import MockGripper
 from rootbot.robot.manipulator import (
-    SUPPLY,
     ArmManipulator,
     GraspSettings,
     ManipulationError,
@@ -115,8 +114,6 @@ def test_empty_gripper_is_a_pick_error_after_going_up():
     ("task", "board_in_base", "match"),
     [
         (TASK, None, "board pose unknown"),
-        (PieceMoveTask(SUPPLY, BoardPoint(1, 2)), BOARD_IN_BASE, "supply point unknown"),
-        (PieceMoveTask(BoardPoint(1, 2), SUPPLY), BOARD_IN_BASE, "supply point unknown"),
         (PieceMoveTask(TASK.source, TASK.target, PieceKind.BUILDING), BOARD_IN_BASE, "building"),
     ],
 )
@@ -130,8 +127,7 @@ def test_refused_before_any_motion(task, board_in_base, match):
 def test_mock_manipulator_only_logs(caplog):
     with caplog.at_level("INFO"):
         MockManipulator().move(TASK, None)
-        MockManipulator().move(PieceMoveTask(SUPPLY, BoardPoint(1, 2)), None)
-    assert caplog.text.count("MockManipulator") == 2
+    assert caplog.text.count("MockManipulator") == 1
 
 
 def test_real_arm_without_floor_does_not_start():

@@ -53,6 +53,11 @@ class NewGame:
 
 
 @dataclass(frozen=True)
+class SupplyReady:
+    """Підготовка до гри: люди розмістили воїнів запасу, рука може подивитися, де вони."""
+
+
+@dataclass(frozen=True)
 class BonusScore:
     """ПО бота між ходами, яких камера не бачить: гравець мав би дати боту карту (Poor Manual
     Dexterity, тимчасово: AUT-5), скинув проти бота Brutal Tactics чи зіграв Stand and Deliver!.
@@ -82,12 +87,13 @@ class DiceRolled:
     sappers: bool = False  # захисник скинув Sappers: +1 влучання по боту
 
 
-Signal = YourTurn | EndGame | NewGame | BonusScore | OrderCardRevealed | DiceRolled
+Signal = YourTurn | EndGame | NewGame | SupplyReady | BonusScore | OrderCardRevealed | DiceRolled
 
 
 class WaitingFor(Enum):
     """Чого бот чекає від людини; значення йдуть застосунку як є."""
 
+    SUPPLY = "supply"  # підготовка: розмістити воїнів запасу
     YOUR_TURN = "your_turn"
     ORDER_CARD = "order_card"
     DICE = "dice"
@@ -103,6 +109,7 @@ class Phase(Enum):
 
 
 ACCEPTED_SIGNALS: dict[WaitingFor | None, tuple[type[Signal], ...]] = {
+    WaitingFor.SUPPLY: (SupplyReady,),
     WaitingFor.YOUR_TURN: (YourTurn, BonusScore),
     WaitingFor.ORDER_CARD: (OrderCardRevealed,),
     WaitingFor.DICE: (DiceRolled,),
@@ -110,7 +117,13 @@ ACCEPTED_SIGNALS: dict[WaitingFor | None, tuple[type[Signal], ...]] = {
 }
 """Які сигнали сервер приймає за кожного значення waiting_for; EndGame — за будь-якого."""
 
-ANSWERS: tuple[type[Signal], ...] = (YourTurn, OrderCardRevealed, DiceRolled, NewGame)
+ANSWERS: tuple[type[Signal], ...] = (
+    SupplyReady,
+    YourTurn,
+    OrderCardRevealed,
+    DiceRolled,
+    NewGame,
+)
 """Сигнали, що відповідають на waiting_for: прийнявши такий, сервер ставить waiting_for = None."""
 
 
@@ -194,6 +207,9 @@ class OperatorServer:
 
     def new_game(self) -> None:
         self._accept(NewGame())
+
+    def supply_ready(self) -> None:
+        self._accept(SupplyReady())
 
     def bonus_score(self, reason: BonusReason) -> None:
         self._accept(BonusScore(reason))

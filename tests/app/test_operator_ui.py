@@ -27,12 +27,14 @@ def server(waiting_for):
 
 
 SENDERS = {
+    "SupplyReady": lambda s: s.supply_ready(),
     "YourTurn": lambda s: s.your_turn(),
     "BonusScore": lambda s: s.bonus_score(CARD_GIVEN),
     "OrderCardRevealed": lambda s: s.order_card(CARD),
     "DiceRolled": lambda s: s.dice_rolled((1, 2)),
 }
 ACCEPTED = {
+    WaitingFor.SUPPLY: {"SupplyReady"},
     WaitingFor.YOUR_TURN: {"YourTurn", "BonusScore"},
     WaitingFor.ORDER_CARD: {"OrderCardRevealed"},
     WaitingFor.DICE: {"DiceRolled"},
@@ -115,6 +117,7 @@ def test_second_dice_rejected():
 @pytest.mark.parametrize(
     ("waiting_for", "send"),
     [
+        (WaitingFor.SUPPLY, lambda s: s.supply_ready()),
         (WaitingFor.YOUR_TURN, lambda s: s.your_turn()),
         (WaitingFor.ORDER_CARD, lambda s: s.order_card(CARD)),
         (WaitingFor.DICE, lambda s: s.dice_rolled((0, 0))),

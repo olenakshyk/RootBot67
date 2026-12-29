@@ -140,6 +140,10 @@ def create_app(server: OperatorServer, cors_origins: list[str] | None = None) ->
     def new_game() -> None:
         server.new_game()
 
+    @app.post("/signals/supply-ready", status_code=accepted)
+    def supply_ready() -> None:
+        server.supply_ready()
+
     @app.post("/signals/bonus-score", status_code=accepted)
     def bonus_score(bonus: BonusIn) -> None:
         server.bonus_score(bonus.reason)
