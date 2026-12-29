@@ -20,6 +20,7 @@ flowchart TB
         SRV[OperatorServer]
         LOOP[Orchestrator]
         MP[MovePlanner]
+        BM[BoardMap]
     end
     subgraph game [game]
         BOT[marquise_bot]
@@ -41,6 +42,8 @@ flowchart TB
     MAIN -- запускає --> LOOP
     BTN -- сигнали --> SRV --> LOOP
     LOOP --> MP
+    LOOP -- оновлює --> BM
+    MP -- читає --> BM
     LOOP --> BOT
     LOOP --> SC
     LOOP --> PD
@@ -63,8 +66,12 @@ flowchart TB
   сигналів із застосунку й проводить хід — огляд → стан дошки (`vision`) → Світанок → День крок за кроком (`game`) →
   перенесення фігурок (`robot`) → Вечір → home. Невдалий крок повторює, потім чекає людину. Сам нічого не рахує й не
   рухає. Вимоги: [requirements/orchestrator.md](requirements/orchestrator.md). Код: [`app/orchestrator.py`](../src/rootbot/app/orchestrator.py).
-- **`MovePlanner`** — дії бота → конкретні переміщення: яких котів узяти й куди поставити (вільне місце в колі галявини шукає сам), жетон рахунку.
+- **`MovePlanner`** — дії бота → конкретні переміщення: яких котів узяти й куди поставити (вільне місце в колі галявини шукає сам за `BoardMap`), жетон рахунку.
   Код: [`app/move_planner.py`](../src/rootbot/app/move_planner.py).
+- **`BoardMap`** — що де стоїть на дошці зараз: фігурки по галявинах і карта колізій з них ([ADR 0009](decisions/0009-collision-map.md)).
+  Змінює лише `Orchestrator`: огляд → `update`, вдале переміщення руки → `move`. Після невдалого карта лишається як була;
+  повторний огляд після нього заплановано (#111).
+  `MovePlanner` її читає. Код: [`app/collisions/board_map.py`](../src/rootbot/app/collisions/board_map.py).
 - **`OperatorServer`** — зв'язок із застосунком оператора: приймає сигнали й віддає поточний стан бота через HTTP API
   (FastAPI + uvicorn у фоновому потоці тієї самої програми, хост і порт у `config/default.yaml` → `operator_server`).
   Приймає лише сигнал, якого бот чекає зараз (`WaitingFor`), і «Кінець гри» будь-коли. Сигнали — через `queue.Queue`, стан — спільний об'єкт під `threading.Lock`
@@ -87,7 +94,7 @@ flowchart TB
 - **`board_reference`** — еталон дошки й планшета: знімок → вирівняне зображення в мм + характерні точки. Готується один раз скриптом `scripts/make_board_reference.py`. Код: [`vision/board_reference.py`](../src/rootbot/vision/board_reference.py).
 - **`geometry`** — рамка фігурки на кадрі → точка її основи → точка на площині дошки в мм ([calibration.md](calibration.md)). `Detector` поки переводить рамки в мм через `BoardHomography`. Код: [`vision/geometry.py`](../src/rootbot/vision/geometry.py).
 - **`camera`** — кадри для огляду: `FolderCamera` читає їх з теки на диску (`camera.source: folder`); камера RealSense — заплановано. Код: [`vision/camera.py`](../src/rootbot/vision/camera.py).
-- **`observation`** — `BoardObservation` — що `vision` повертає в `app`: кількості фігурок по галявинах (`pieces`), де стоїть кожна фігурка по фракціях (`positions`), усі зайняті точки разом із Keep (`occupied`), галявина Keep (`keep_clearing`), ПО з доріжки рахунку (`scores`, читання маркерів — заплановано), впевненість (`confidence`). Код: [`vision/observation.py`](../src/rootbot/vision/observation.py).
+- **`observation`** — `BoardObservation` — що `vision` повертає в `app`: кількості фігурок по галявинах (`pieces`), де стоїть кожна фігурка по фракціях — вид і точка, разом із Keep (`positions`), галявина Keep (`keep_clearing`), ПО з доріжки рахунку (`scores`, читання маркерів — заплановано), впевненість (`confidence`). Код: [`vision/observation.py`](../src/rootbot/vision/observation.py).
 
 Детектор фігурок навчається окремо в [`ml/`](ml.md); до програми доходять лише ваги в `models/`.
 

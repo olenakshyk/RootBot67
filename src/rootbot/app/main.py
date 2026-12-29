@@ -6,10 +6,10 @@ python -m rootbot.app.main
 Що робить:
 1. читає конфігурацію (config/default.yaml + config/local.yaml);
 2. створює компоненти: камера, рука, гріппер (одразу під'єднаний), Manipulator, Scanner, мапа,
-   PieceDetectorModel (раз: ваги й прогрів), Detector, MovePlanner, OperatorServer і
-   його HTTP API (фоновий потік);
+   PieceDetectorModel (раз: ваги й прогрів), Detector, OperatorServer і його HTTP API (фоновий
+   потік), BoardMap (порожня карта дошки), MovePlanner;
 3. передає їх Orchestrator і запускає його; після кінця гри чекає «Play again» із застосунку
-   й починає нову партію (новий Orchestrator і MovePlanner, решта компонентів ті самі);
+   й починає нову партію (нові Orchestrator, BoardMap і MovePlanner, решта компонентів ті самі);
 4. помилки створення: TemporaryError -> повтор (startup.retries),
    FatalError -> зупинка з повідомленням;
 5. при будь-якому завершенні (кінець, помилка, Ctrl+C) рука йде в home, а гріппер
@@ -31,6 +31,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TypeVar
 
+from rootbot.app.collisions.board_map import create_board_map
 from rootbot.app.move_planner import create_move_planner
 from rootbot.app.operator_api import start_operator_api
 from rootbot.app.operator_ui import OperatorServer, create_operator_server
@@ -115,12 +116,16 @@ def main(argv: list[str] | None = None) -> int:
         api = create_with_retry("operator API", lambda: start_operator_api(server, cfg), cfg)
         orchestrator_cfg = cfg["orchestrator"]
         while True:
-            planner = create_with_retry("MovePlanner", lambda: create_move_planner(cfg, board), cfg)
+            board_map = create_with_retry("BoardMap", lambda: create_board_map(cfg), cfg)
+            planner = create_with_retry(
+                "MovePlanner", lambda m=board_map: create_move_planner(cfg, board, m), cfg
+            )
             Orchestrator(
                 arm=arm,
                 scanner=scanner,
                 detector=detector,
                 board=board,
+                board_map=board_map,
                 planner=planner,
                 manipulator=manipulator,
                 server=server,
