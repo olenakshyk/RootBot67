@@ -41,6 +41,8 @@ EMPTY_STATE = {
     "winner": None,
     "notice": None,
     "cards_left": None,
+    "supply_count": None,
+    "total_warriors": None,
 }
 
 

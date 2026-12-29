@@ -77,7 +77,9 @@ FastAPI + uvicorn у фоновому потоці програми (`main` за
   "battle": {"clearing": 3, "defender": "vagabond", "rolls": [2, 0]},
   "winner": null,
   "notice": null,
-  "cards_left": null
+  "cards_left": null,
+  "supply_count": 14,
+  "total_warriors": 25
 }
 ```
 
@@ -96,6 +98,8 @@ FastAPI + uvicorn у фоновому потоці програми (`main` за
   коли бот побачить це на початку свого ходу). `winner: null`, якщо гру завершив оператор.
 - `battle` — бій, для якого бот чекає кубики: з ким бій (мечі Бродяги застосунок питає лише тоді, коли захищається
   він) і `rolls` — кидок бота (`game.dice: software`) або `null`, якщо кубики кидають люди (`manual`).
+- `supply_count` — скільки воїнів бота в запасі (`null` — ще не дивилися), `total_warriors` — скільки їх у бота всього
+  (`game.recruit.total_warriors`). Застосунок показує «Supply: 14 / 25».
 - `notice` — повідомлення бота людям, поки він чекає `seconds` секунд (`orchestrator.notice_s`). Зараз одне:
   після Світанку `{"kind": "birdsong", "points": 4, "clearings": [1, 5], "seconds": 4}` — скільки ПО бот собі
   нарахував і за які галявини; потім бот сам переходить до Дня.
@@ -126,7 +130,7 @@ FastAPI + uvicorn у фоновому потоці програми (`main` за
 | ID | Вимога |
 | --- | --- |
 | FR-S1 | Приймає сигнали з таблиці вище (за правилом FR-S5) й передає їх `Orchestrator` у порядку надходження. |
-| FR-S2 | На запит віддає поточний стан (`BotStatus`): `step`, `waiting_for` (`WaitingFor`: `supply` / `your_turn` / `order_card` / `dice` / `new_game`, або порожнє — бот зайнятий), `scores`, `message`, `error`, `phase`, `day_again`, `stuck_on`, `game_over`, `battle`, `winner`, `notice`, `cards_left`. |
+| FR-S2 | На запит віддає поточний стан (`BotStatus`): `step`, `waiting_for` (`WaitingFor`: `supply` / `your_turn` / `order_card` / `dice` / `new_game`, або порожнє — бот зайнятий), `scores`, `message`, `error`, `phase`, `day_again`, `stuck_on`, `game_over`, `battle`, `winner`, `notice`, `cards_left`, `supply_count`, `total_warriors`. |
 | FR-S3 | `waiting_for` підказує застосунку, яку кнопку чи форму показати зараз. |
 | FR-S4 | Можлива фізична червона кнопка (ESP32), що надсилає ті самі сигнали ([ADR 0006](../decisions/0006-operator-app.md)). |
 | FR-S5 | Приймає лише сигнал, якого бот чекає зараз: `EndGame` — завжди; `WaitingFor.SUPPLY` → `SupplyReady`; `YOUR_TURN` → `YourTurn`, `BonusScore` (лише в хід людей); `ORDER_CARD` → `OrderCardRevealed`; `DICE` → `DiceRolled`; `NEW_GAME` → `NewGame`. Будь-який інший сигнал (зокрема коли `waiting_for` порожнє, бот зайнятий) відхиляє з `SignalRejected` — застосунок отримує помилку. |
@@ -152,7 +156,7 @@ FastAPI + uvicorn у фоновому потоці програми (`main` за
 | Стан | Екран | Що робить людина |
 | --- | --- | --- |
 | `step: "starting"` (стан за замовчуванням) | бот готується | нічого |
-| `waiting_for: "supply"` | підготовка: розмістити воїнів запасу (де саме — у `message`); з `error` — бот їх не знайшов | ставить воїнів, «Warriors placed» (після помилки «Look again») → `supply-ready` |
+| `waiting_for: "supply"` | підготовка: розмістити воїнів запасу (де саме — у `message`); з `error` — бот їх не знайшов або не дістає | ставить воїнів, «Warriors placed» (після помилки «Look again») → `supply-ready` |
 | `waiting_for: "your_turn"`, без `phase` і `error` | хід людей | «Start bot turn» → `your-turn` |
 | `waiting_for: "your_turn"`, `phase` без `error` | після боїв: зняти свої втрати (що кому — у `message`) | «Pieces removed, continue» → `your-turn` |
 | `waiting_for: "your_turn"`, `stuck_on` | потрібна допомога (AUT-7) | доробляє крок руками, «Continue the turn» → `your-turn` |
@@ -176,5 +180,5 @@ FastAPI + uvicorn у фоновому потоці програми (`main` за
 однією дугою (CSS `@property` і `sin()`/`cos()`; у старих браузерах просто без анімації).
 
 Без руки й камери: `python scripts/serve_operator_app.py [--fail] [--vagabond] [--manual-dice] [--score N]`,
-несправжній бот проходить усі екрани (`--fail`: запас знайдено з другого разу і збій під час набору, `--vagabond`: захищається Бродяга,
+несправжній бот проходить усі екрани (`--fail`: запас спершу не знайдено, потім до нього не дістати, і збій під час набору, `--vagabond`: захищається Бродяга,
 `--manual-dice`: кубики вводять люди, `--score 27`: швидко до перемоги).

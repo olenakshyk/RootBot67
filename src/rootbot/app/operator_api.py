@@ -95,6 +95,8 @@ class StateOut(BaseModel):
     winner: Faction | None  # хто набрав win_points
     notice: NoticeOut | None  # повідомлення бота людям
     cards_left: int | None  # карт Розкладу ще не відкрито (поки чекаємо карту наказу)
+    supply_count: int | None  # скільки воїнів бота в запасі; None — ще не дивилися
+    total_warriors: int | None  # скільки їх у бота всього
 
 
 class MetaOut(BaseModel):
@@ -193,6 +195,8 @@ def create_app(server: OperatorServer, cors_origins: list[str] | None = None) ->
             if now.notice
             else None,
             cards_left=now.cards_left,
+            supply_count=now.supply_count,
+            total_warriors=now.total_warriors,
         )
 
     @app.get("/meta")

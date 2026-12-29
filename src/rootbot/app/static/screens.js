@@ -60,16 +60,13 @@ export function Starting() {
 }
 
 // Перед першим ходом (FindSupply): люди ставлять воїнів запасу збоку, рука дивиться, де вони.
-// Де саме ставити — у state.message («For the players»); не знайшла — причина в state.error.
+// Де саме ставити — у state.message; не знайшла чи не дістає — причина в state.error.
 export function SupplyPlacement({ state, sender }) {
   return html`
     <div class="center">
-      <h3>${state.error ? "The bot can't find the supply" : "Set up the supply"}</h3>
-      ${state.error && html`<p class="error-detail" role="alert">Error: ${state.error}</p>`}
-      <p class="lead">
-        The supply is every bot warrior that is not on the map. The side is the one without the ROOT logo.
-        The arm looks there when you continue: keep your hands away.
-      </p>
+      <h3>Set up the supply</h3>
+      <p class="lead">${state.message}</p>
+      ${state.error && html`<p class="error-detail" role="alert">${state.error}</p>`}
       <${SendButton}
         label=${state.error ? "Look again" : "Warriors placed"}
         busyLabel="Looking"

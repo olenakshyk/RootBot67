@@ -332,6 +332,28 @@
             ],
             "title": "Stuck On"
           },
+          "supply_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supply Count"
+          },
+          "total_warriors": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Warriors"
+          },
           "waiting_for": {
             "anyOf": [
               {
@@ -366,7 +388,9 @@
           "battle",
           "winner",
           "notice",
-          "cards_left"
+          "cards_left",
+          "supply_count",
+          "total_warriors"
         ],
         "title": "StateOut",
         "type": "object"

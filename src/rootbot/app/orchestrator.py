@@ -281,7 +281,13 @@ class Orchestrator:
     def status(self, **changes: object) -> None:
         if "waiting_for" in changes and changes["waiting_for"] is None:
             self.ctx.waiting_for = None
-        self.server.set_status(scores=self._scores(), **changes)
+        supply = self.planner.bot_positions.get(SUPPLY)
+        self.server.set_status(
+            scores=self._scores(),
+            supply_count=None if supply is None else len(supply),
+            total_warriors=self.game["recruit"]["total_warriors"],
+            **changes,
+        )
 
     def observe_board(
         self, target: BoardMask | None = None, request: RecheckRequest | None = None
@@ -354,7 +360,8 @@ class Orchestrator:
 
     def find_supply(self) -> None:
         """Знайти запас ліворуч від дошки: зона (supply_zone_of) на всю партію і коти в ній, потім
-        рука в home. TemporaryError — дошки чи котів не видно.
+        рука в home. TemporaryError — дошки чи котів не видно або рука не дістає до найдальшого
+        кута зони.
 
         З robot.mock запас уявний: усі воїни бота рівно розставлені по всій смузі. Рука-мок котів
         не переносить, тож на кадрах запас не змінювався б."""
@@ -365,17 +372,19 @@ class Orchestrator:
             total = self.game["recruit"]["total_warriors"]
             self.planner.process_supply(self.planner.supply_spots(total))
             return
-        cats = self.look_for_supply(strip)
+        cats, board_in_base = self.look_for_supply(strip)
         zone = supply_zone_of(cats, self.supply["group_gap_mm"], self.supply["margin_mm"])
         if zone is None:
+            raise TemporaryError("No bot warriors found left of the board.")
+        if not self.manipulator.can_reach(zone, board_in_base):
             raise TemporaryError(
-                f"no bot warriors seen within {self.supply['reach_mm'] / 10:g} cm"
-                " to the left of the board"
+                "The arm can't reach the far side of the supply."
+                " Move the warriors closer to the arm."
             )
         self.arm.home()
         self.planner.supply_zone = zone
         self.planner.process_supply([cat for cat in cats if zone.contains(cat)])
-        log.info(f"supply: {len(self.planner.bot_positions[SUPPLY])} warriors in {zone}")
+        self._log_supply()
 
     def scan_supply(self) -> None:
         """Де зараз коти в зоні запасу (люди могли їх зачепити). З robot.mock запас уявний, він
@@ -383,12 +392,18 @@ class Orchestrator:
         zone = self.planner.supply_zone
         if zone is not None and not self.mock:
             known = self.planner.bot_positions[SUPPLY]
-            self.planner.process_supply(self.look_for_supply(zone, known))
+            self.planner.process_supply(self.look_for_supply(zone, known)[0])
+            self._log_supply()
+
+    def _log_supply(self) -> None:
+        count = len(self.planner.bot_positions[SUPPLY])
+        total = self.game["recruit"]["total_warriors"]
+        log.info(f"supply: {count} of {total} warriors in {self.planner.supply_zone}")
 
     def look_for_supply(
         self, area: BoardRect, known: Sequence[BoardPoint] = ()
-    ) -> list[BoardPoint]:
-        """Один кадр з пози, що бачить найбільше area, -> коти бота в area."""
+    ) -> tuple[list[BoardPoint], Pose | None]:
+        """Один кадр з пози, що бачить найбільше area, -> коти бота в area і поза дошки."""
         frames = self.scanner.scan(RecheckRequest([], [RecheckReason.SUPPLY], area=area))
         return self.detector.find_supply(frames[0], area, known)
 
@@ -463,6 +478,7 @@ class Orchestrator:
                 source, target = self.planner.done(task)
                 self.board_map.move(task, source, target)
                 action.tasks.pop(0)
+                self.status()  # кіт міг піти із запасу або повернутися: supply_count
             action.apply()
             self.ctx.arm_actions.pop(0)
             if self.ctx.game_over:
@@ -578,13 +594,14 @@ class ReadSignals(Step):
 
 class FindSupply(Step):
     """Підготовка до гри: люди розміщують воїнів запасу й підтверджують, рука шукає їх ліворуч від
-    дошки. Не знайшла (чи рука дала збій) — рука вгору, причина в error, і знову чекати людей."""
+    дошки. Не знайшла, не дістає (чи дала збій) — рука вгору, причина в error, і знову чекати
+    людей."""
 
     def step(self) -> Status:
         o, ctx = self.o, self.o.ctx
         if not ctx.supply_ready:
             message = (
-                "Place the supply warriors to the left of the arm, in one group,"
+                "Put the spare warriors in one group left of the arm,"
                 f" at least {o.supply['table_edge_mm'] / 10:g} cm from the table edge."
             )
             o.wait_for(

@@ -199,19 +199,20 @@ class Detector:
 
     def find_supply(
         self, frame: ScanFrame, area: BoardRect, known: Sequence[BoardPoint] = ()
-    ) -> list[BoardPoint]:
+    ) -> tuple[list[BoardPoint], Pose | None]:
         """Воїни бота в area (мм дошки, поза дошкою): точки основ з одного кадру; усе за межами
-        area відкидається. Відомі місця known, яких кадр не бачить, лишаються.
-        TemporaryError — на кадрі немає дошки."""
+        area відкидається. Відомі місця known, яких кадр не бачить, лишаються. Друге значення —
+        поза дошки в системі основи з цього ж кадру. TemporaryError — на кадрі немає дошки."""
         views = self._find_boards([frame])
         if not views:
-            raise TemporaryError("board not found on the frame")
+            raise TemporaryError("Can't see the board.")
         seen = [
             point
             for _, box, point in self._boxes_in_mm(views)
             if (box.faction, box.kind) == (BOT, PieceKind.WARRIOR) and area.contains(point)
         ]
-        return seen + [p for p in known if not views[0].homography.sees(p)]
+        kept = [p for p in known if not views[0].homography.sees(p)]
+        return seen + kept, views[0].board_pose
 
     # --- цілі огляду ---
 

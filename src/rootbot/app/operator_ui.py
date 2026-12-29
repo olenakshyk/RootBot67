@@ -184,6 +184,8 @@ class BotStatus:
     notice: Notice | None = None  # повідомлення бота (наприклад, ПО на Світанку), поки бот чекає
     # поки waiting_for == ORDER_CARD: скільки карт Розкладу ще не відкрито в цьому ході
     cards_left: int | None = None
+    supply_count: int | None = None  # скільки воїнів бота в запасі; None — ще не дивилися
+    total_warriors: int | None = None  # скільки їх у бота всього
 
 
 class OperatorServer:
@@ -264,6 +266,8 @@ class OperatorServer:
         winner: Faction | None = _KEEP,
         notice: Notice | None = _KEEP,
         cards_left: int | None = _KEEP,
+        supply_count: int | None = _KEEP,
+        total_warriors: int | None = _KEEP,
     ) -> None:
         """Замінює в стані передані поля; scores зберігає власною копією.
 
@@ -286,6 +290,8 @@ class OperatorServer:
             "winner": winner,
             "notice": notice,
             "cards_left": cards_left,
+            "supply_count": supply_count,
+            "total_warriors": total_warriors,
         }
         changes = {name: value for name, value in passed.items() if value is not _KEEP}
         if "scores" in changes:

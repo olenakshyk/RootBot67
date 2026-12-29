@@ -65,6 +65,8 @@ class Fakes:
         self.controller_error = False  # як у XArm: відхиляє рухи, доки не resume()
         self.board_poses: list = []  # що Orchestrator передав Scanner.set_board_pose
         self.supply: list = []  # що find_supply віддає по черзі: коти або помилка
+        self.reach: list = []  # що can_reach каже по черзі (чи помилка); порожньо — дістає
+        self.reach_asked: list = []
 
     # Arm (home тут без lift: що home спершу піднімає руку - справа самої руки, test_arm.py)
     def home(self) -> None:
@@ -123,7 +125,7 @@ class Fakes:
         seen = self.supply.pop(0) if len(self.supply) > 1 else self.supply[0]
         if isinstance(seen, Exception):
             raise seen
-        return [cat for cat in seen if area.contains(cat)]
+        return [cat for cat in seen if area.contains(cat)], "board pose"
 
     # Manipulator
     def move(self, task, board_in_base) -> None:
@@ -134,6 +136,13 @@ class Fakes:
             self.moves_to_fail -= 1
             raise RuntimeError("gripper missed")
         self.calls.append(f"move {task.source} -> {task.target}")
+
+    def can_reach(self, area, board_in_base) -> bool:
+        self.reach_asked.append((area, board_in_base))
+        answer = self.reach.pop(0) if self.reach else True
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
 
 
 BOARD = load_board(AUTUMN)
@@ -1019,15 +1028,17 @@ def test_preparation_finds_the_supply_before_the_first_turn():
     tick_until(o, waiting(server, WaitingFor.YOUR_TURN))
     assert fakes.calls == ["scan supply", "home"]
     assert o.planner.supply_zone == BoardRect(-180, 150, -10, 250)
+    assert fakes.reach_asked == [(o.planner.supply_zone, "board pose")]
     assert o.planner.bot_positions[SUPPLY] == CATS
-    assert server.current_state().message == ""
+    state = server.current_state()
+    assert state.message == "" and (state.supply_count, state.total_warriors) == (3, 25)
 
 
 @pytest.mark.parametrize(
     ("seen", "error"),
     [
-        ([], "no bot warriors seen within 15 cm to the left of the board"),
-        (TemporaryError("board not found on the frame"), "board not found on the frame"),
+        ([], "No bot warriors found left of the board."),
+        (TemporaryError("Can't see the board."), "Can't see the board."),
     ],
 )
 def test_supply_not_found_asks_again_until_it_is(seen, error):
@@ -1043,6 +1054,28 @@ def test_supply_not_found_asks_again_until_it_is(seen, error):
     assert o.planner.bot_positions[SUPPLY] == CATS
 
 
+@pytest.mark.parametrize(
+    ("answer", "error"),
+    [
+        (False, "The arm can't reach the far side of the supply. "),
+        (RuntimeError("arm: timeout"), "arm: timeout"),  # збій руки показуємо як є
+    ],
+)
+def test_unreachable_supply_is_not_kept_and_people_are_asked_again(answer, error):
+    o, fakes, server = make([RECRUIT_ONLY], mock=False)
+    fakes.supply, fakes.reach = [CATS], [answer]
+    tick_until(o, waiting(server, WaitingFor.SUPPLY))
+    server.supply_ready()
+    tick_until(o, waiting(server, WaitingFor.SUPPLY))
+    state = server.current_state()
+    assert state.error.startswith(error) and state.supply_count is None
+    assert o.planner.supply_zone is None and fakes.calls == ["scan supply", "lift"]
+
+    server.supply_ready()
+    tick_until(o, waiting(server, WaitingFor.YOUR_TURN))
+    assert server.current_state().supply_count == len(CATS)
+
+
 def test_supply_is_looked_at_every_turn_and_its_zone_stays():
     moved = [BoardPoint(-100, 210)]
     o, fakes, server = prepared([CATS, moved])
@@ -1050,11 +1083,12 @@ def test_supply_is_looked_at_every_turn_and_its_zone_stays():
     assert fakes.calls.count("scan supply") == 2
     assert any(c.startswith(f"move {moved[0]} -> ") for c in fakes.calls)
     assert o.planner.bot_positions[SUPPLY] == []
+    assert server.current_state().supply_count == 0
     assert o.planner.supply_zone == BoardRect(-180, 150, -10, 250)
 
 
 def test_failed_look_at_the_supply_keeps_the_known_cats():
-    o, fakes, server = prepared([CATS, TemporaryError("board not found on the frame")])
+    o, fakes, server = prepared([CATS, TemporaryError("Can't see the board.")])
     recruit_one(o, server, lambda: not o.ctx.in_turn and o.ctx.cards_used == 1)
     assert len(o.planner.bot_positions[SUPPLY]) == len(CATS) - 1
     assert server.current_state().error is None

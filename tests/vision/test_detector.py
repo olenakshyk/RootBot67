@@ -153,17 +153,20 @@ def test_supply_is_only_bot_warriors_inside_the_area():
         box_at(BoardPoint(-60, 250), kind=PieceKind.KEEP, v=v),
         box_at(BoardPoint(-60, 300), conf=0.2, v=v),
     ]
-    assert detector([v], [boxes]).find_supply(FRAME, area) == [cat]
+    pose = Pose.from_xyz_rpy(300, 0, 0, 0, 0, 0)
+    d = detector([v], [boxes], poses=[pose])
+    assert d.find_supply(FRAME, area) == ([cat], pose)  # поза дошки з того ж кадру
 
 
 def test_supply_keeps_known_cats_the_frame_does_not_see():
     hidden, gone = BoardPoint(-50, -30), BoardPoint(-50, 100)
     d = detector([view(x0=-200)], [[]])  # кадр бачить y від 0
-    assert d.find_supply(FRAME, BoardRect(-150, -50, 0, 440), [hidden, gone]) == [hidden]
+    cats, _ = d.find_supply(FRAME, BoardRect(-150, -50, 0, 440), [hidden, gone])
+    assert cats == [hidden]
 
 
 def test_supply_without_the_board_on_the_frame_is_an_error():
-    with pytest.raises(TemporaryError, match="board not found"):
+    with pytest.raises(TemporaryError, match="see the board"):
         detector([None], []).find_supply(FRAME, BoardRect(-150, 0, 0, 440))
 
 

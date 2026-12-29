@@ -406,6 +406,11 @@ button {
   display: flex;
   align-items: center;
 }
+.supply-count {
+  margin: 0;
+  text-align: center;
+  color: var(--cream);
+}
 .medal {
   position: relative;
   z-index: 2;

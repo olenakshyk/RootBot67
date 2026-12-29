@@ -223,9 +223,11 @@ function App() {
           No connection to the bot. Check that this phone is on the same Wi-Fi as the laptop.
         </p>`}
         ${playing && html`<${Scores} scores=${state.scores} botRef=${botRef} />`}
+        ${playing && state.supply_count != null &&
+        html`<p class="supply-count">Supply: ${state.supply_count} / ${state.total_warriors}</p>`}
         <${Banner} ...${bannerOf(view, state)} />
         ${says && html`<p class="bot-says torn">${says}</p>`}
-        ${playing && html`<${Todo} message=${state.message} />`}
+        ${playing && view !== "supply" && html`<${Todo} message=${state.message} />`}
         ${playing &&
         html`<${OtherSignals}
           meta=${meta}

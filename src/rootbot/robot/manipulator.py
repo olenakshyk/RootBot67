@@ -24,11 +24,12 @@ Manipulator — інтерфейс (як Arm, Gripper): ArmManipulator руха�
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass, field
 from typing import Protocol
 
 from rootbot.common.errors import FatalError
-from rootbot.common.types import BoardPoint, PieceKind, Pose
+from rootbot.common.types import BoardPoint, BoardRect, PieceKind, Pose
 from rootbot.robot.arm import Arm, check_floor
 from rootbot.robot.gripper import Gripper
 from rootbot.robot.transforms import board_point_to_pos_in_base
@@ -57,13 +58,14 @@ class PickError(RuntimeError):
 
 @dataclass(frozen=True)
 class GraspSettings:
-    """robot.heights_mm, robot.tool_length_mm, robot.grasp."""
+    """robot.heights_mm, robot.tool_length_mm, robot.workspace_mm, robot.grasp."""
 
     safe_mm: float  # переїзди: кінчики над дошкою
     approach_mm: float  # звідси вниз повільно
     grasp_mm: float  # кінчики при захваті
     release_mm: float  # кінчики, коли відпускаємо
     tool_length_mm: float  # кінчики пальців нижче TCP
+    workspace_mm: dict[str, list[float]]  # межі TCP {x, y, z: [min, max]}, система основи
     open_position: float
     close_position: dict[PieceKind, float] = field(default_factory=dict)
     empty_below: float = 0.03  # закрився ближче за це до close_position: нічого не взяв
@@ -79,11 +81,17 @@ class GraspSettings:
             grasp_mm=h["grasp"],
             release_mm=h["release"],
             tool_length_mm=r["tool_length_mm"],
+            workspace_mm=r["workspace_mm"],
             open_position=g["open_position"],
             close_position={PieceKind(k): v for k, v in g["close_position"].items()},
             empty_below=g["empty_below"],
             descend_speed_mm_s=g["descend_speed_mm_s"],
         )
+
+    @property
+    def lowest_mm(self) -> float:
+        """Найнижча робоча висота кінчиків."""
+        return min(self.grasp_mm, self.release_mm)
 
 
 class Manipulator(Protocol):
@@ -93,12 +101,20 @@ class Manipulator(Protocol):
         """Перенести одну фігурку. ManipulationError — відмова до руху, PickError — не взяли."""
         ...
 
+    def can_reach(self, area: BoardRect, board_in_base: Pose | None) -> bool:
+        """Чи дістає рука до найдальшого від неї кута area (без руху). ManipulationError — поза
+        дошки невідома, ArmError — рука не відповіла."""
+        ...
+
 
 class MockManipulator:
     """robot.mock: true — лише лог, рука й гріппер не рухаються."""
 
     def move(self, task: PieceMoveTask, board_in_base: Pose | None) -> None:
         log.info(f"MockManipulator: {task.source} -> {task.target} ({task.kind.value})")
+
+    def can_reach(self, area: BoardRect, board_in_base: Pose | None) -> bool:
+        return True
 
 
 class ArmManipulator:
@@ -109,19 +125,35 @@ class ArmManipulator:
 
     def move(self, task: PieceMoveTask, board_in_base: Pose | None) -> None:
         """Взяти фігурку в task.source і поставити в task.target. Усі перевірки — до руху."""
-        if board_in_base is None:
-            raise ManipulationError("board pose unknown: the last scan could not estimate it")
+        board_in_base = _known(board_in_base)
         if task.kind not in self.s.close_position:
             raise ManipulationError(f"robot.grasp.close_position has no {task.kind.value}")
-        lowest = min(self.s.grasp_mm, self.s.release_mm)
         for point in (task.source, task.target):
-            pose = self._pose(point, lowest, board_in_base)
+            pose = self._pose(point, self.s.lowest_mm, board_in_base)
             check_floor(pose, self.arm.floor_z_mm, "Manipulator")
         held = self.pick(task.source, task.kind, board_in_base)
         self.place(task.target, board_in_base)
         log.info(
             f"Manipulator: {task.kind.value} {task.source} -> {task.target} (gripper {held:.2f})"
         )
+
+    def can_reach(self, area: BoardRect, board_in_base: Pose | None) -> bool:
+        """Найдальший від основи руки кут area: і на безпечній, і на найнижчій висоті TCP у межах
+        robot.workspace_mm, а IK руки знаходить кути суглобів."""
+        board_in_base = _known(board_in_base)
+        poses = [self._pose(p, self.s.safe_mm, board_in_base) for p in area.corners()]
+        far = max(range(len(poses)), key=lambda i: math.hypot(*poses[i][:2]))
+        low = self._pose(area.corners()[far], self.s.lowest_mm, board_in_base)
+        for pose in (poses[far], low):
+            at = [round(v) for v in pose[:3]]
+            limits = [self.s.workspace_mm[axis] for axis in "xyz"]
+            if not all(lo <= v <= hi for v, (lo, hi) in zip(pose[:3], limits, strict=True)):
+                log.warning(f"Manipulator: {at} is outside robot.workspace_mm")
+                return False
+            if self.arm.inverse_kinematics(Pose.from_xyz_rpy(*pose)) is None:
+                log.warning(f"Manipulator: {at} is out of reach: no IK solution")
+                return False
+        return True
 
     def pick(self, point: BoardPoint, kind: PieceKind, board_in_base: Pose) -> float:
         """Взяти фігурку в точці дошки; позиція гріппера після закриття. PickError — нічого."""
@@ -165,6 +197,13 @@ class ArmManipulator:
         x, y, z = board_point_to_pos_in_base(point, board_in_base, height_mm)
         yaw = self.arm.tcp_pose().to_xyz_rpy()[5]
         return [x, y, z + self.s.tool_length_mm, *TOOL_DOWN, yaw]
+
+
+def _known(board_in_base: Pose | None) -> Pose:
+    """Поза дошки або ManipulationError, якщо огляд її не дав."""
+    if board_in_base is None:
+        raise ManipulationError("board pose unknown: the last scan could not estimate it")
+    return board_in_base
 
 
 def create_manipulator(cfg: dict, arm: Arm, gripper: Gripper) -> Manipulator:

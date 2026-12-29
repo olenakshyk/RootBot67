@@ -4,9 +4,9 @@
 import pytest
 
 from rootbot.common.errors import FatalError
-from rootbot.common.types import BoardPoint, PieceKind, Pose
+from rootbot.common.types import BoardPoint, BoardRect, PieceKind, Pose
 from rootbot.config import load_config
-from rootbot.robot.arm import BelowFloorError, MockArm
+from rootbot.robot.arm import ArmError, BelowFloorError, MockArm
 from rootbot.robot.gripper import MockGripper
 from rootbot.robot.manipulator import (
     ArmManipulator,
@@ -26,6 +26,7 @@ SETTINGS = GraspSettings(
     grasp_mm=8,
     release_mm=2,
     tool_length_mm=100,
+    workspace_mm={"x": [100, 700], "y": [-450, 450], "z": [-20, 750]},
     open_position=1.0,
     close_position={PieceKind.WARRIOR: 0.15},
     empty_below=0.03,
@@ -124,7 +125,56 @@ def test_refused_before_any_motion(task, board_in_base, match):
     assert m.arm.moves == [] and m.gripper.calls == []
 
 
+class IkArm(RecordingArm):
+    """Пам'ятає пози, для яких питали кути; на висоті z — розв'язку немає (error None) або
+    помилка error."""
+
+    def __init__(self, z=None, error=None) -> None:
+        super().__init__()
+        self.z, self.error = z, error
+        self.asked: list[list[float]] = []
+
+    def inverse_kinematics(self, pose):
+        xyz_rpy = pose.to_xyz_rpy()
+        self.asked.append([round(v, 6) for v in xyz_rpy])
+        if round(xyz_rpy[2]) == self.z:
+            if self.error:
+                raise self.error
+            return None
+        return self.joints()
+
+
+NEAR = BoardRect(-150, 50, 0, 200)  # найдальший кут (0, 200) -> (400, -400) основи
+
+
+def test_reach_is_checked_at_the_farthest_corner_on_both_heights_without_moving():
+    m = manipulator(arm=IkArm())
+    assert m.can_reach(NEAR, BOARD_IN_BASE)
+    # дошка 10 + safe 80 або release 2 + tool_length 100
+    assert m.arm.asked == [[400, -400, 190, 180, 0, 90], [400, -400, 112, 180, 0, 90]]
+    assert m.arm.moves == []
+
+
+def test_outside_the_workspace_is_unreachable():
+    m = manipulator(arm=IkArm())
+    assert not m.can_reach(BoardRect(-150, 50, 0, 260), BOARD_IN_BASE)  # y -460
+    assert m.arm.asked == []
+
+
+@pytest.mark.parametrize("z", [190, 112])
+def test_no_ik_solution_is_unreachable_but_an_arm_error_stays_an_error(z):
+    assert not manipulator(arm=IkArm(z)).can_reach(NEAR, BOARD_IN_BASE)
+    with pytest.raises(ArmError, match="timeout"):
+        manipulator(arm=IkArm(z, ArmError("timeout"))).can_reach(NEAR, BOARD_IN_BASE)
+
+
+def test_reach_needs_the_board_pose():
+    with pytest.raises(ManipulationError, match="board pose unknown"):
+        manipulator().can_reach(NEAR, None)
+
+
 def test_mock_manipulator_only_logs(caplog):
+    assert MockManipulator().can_reach(NEAR, None)
     with caplog.at_level("INFO"):
         MockManipulator().move(TASK, None)
     assert caplog.text.count("MockManipulator") == 1
