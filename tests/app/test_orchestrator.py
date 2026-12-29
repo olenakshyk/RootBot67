@@ -137,8 +137,8 @@ class Fakes:
             raise RuntimeError("gripper missed")
         self.calls.append(f"move {task.source} -> {task.target}")
 
-    def can_reach(self, area, board_in_base) -> bool:
-        self.reach_asked.append((area, board_in_base))
+    def can_reach(self, area, surface_mm, board_in_base) -> bool:
+        self.reach_asked.append((area, surface_mm, board_in_base))
         answer = self.reach.pop(0) if self.reach else True
         if isinstance(answer, Exception):
             raise answer
@@ -209,6 +209,7 @@ def make(observations, mock=True, **game):
             cfg["robot"]["grasp_yaw_step_deg"],
             cfg["vision"]["merge_mm"],
             cfg["supply"]["spacing_mm"],
+            cfg["supply"]["surface_mm"],
         ),
         manipulator=fakes,
         server=server,
@@ -1028,7 +1029,8 @@ def test_preparation_finds_the_supply_before_the_first_turn():
     tick_until(o, waiting(server, WaitingFor.YOUR_TURN))
     assert fakes.calls == ["scan supply", "home"]
     assert o.planner.supply_zone == BoardRect(-180, 150, -10, 250)
-    assert fakes.reach_asked == [(o.planner.supply_zone, "board pose")]
+    surface = o.supply["surface_mm"]
+    assert fakes.reach_asked == [(o.planner.supply_zone, surface, "board pose")]
     assert o.planner.bot_positions[SUPPLY] == CATS
     state = server.current_state()
     assert state.message == "" and (state.supply_count, state.total_warriors) == (3, 25)

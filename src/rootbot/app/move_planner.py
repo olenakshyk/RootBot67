@@ -98,6 +98,7 @@ class MovePlanner:
         grasp_yaw_step_deg: int,
         match_mm: float,
         supply_spacing_mm: float,
+        supply_surface_mm: float,
     ) -> None:
         self.board = board
         self.board_map = board_map  # що де стоїть на дошці; веде Orchestrator, тут лише читання
@@ -109,6 +110,7 @@ class MovePlanner:
         self.match_mm = match_mm
         # мін. відстань між центрами котів у зоні запасу (кіт + пальці), supply.spacing_mm
         self.supply_spacing_mm = supply_spacing_mm
+        self.supply_surface_mm = supply_surface_mm  # стіл під запасом відносно площини дошки
         self.supply_zone: BoardRect | None = None  # де запас; None — ще не шукали
         self.bot_positions: dict[Place, list[BoardPoint]] = {}  # де коти бота
         self._goals: list[_Goal] = []
@@ -320,10 +322,20 @@ class MovePlanner:
         target: BoardPoint,
         target_clearing: Place | None,
     ) -> PieceMoveTask:
-        """Нова ціль source -> target; повертає її задачу."""
-        task = PieceMoveTask(source, target)
+        """Нова ціль source -> target; повертає її задачу. Кінець у запасі — на поверхні
+        supply_surface_mm."""
+        task = PieceMoveTask(
+            source,
+            target,
+            source_surface_mm=self._surface(source_clearing),
+            target_surface_mm=self._surface(target_clearing),
+        )
         self._goals.append(_Goal(task, source_clearing, target_clearing))
         return task
+
+    def _surface(self, clearing: Place | None) -> float:
+        """Поверхня під фігуркою на clearing відносно площини дошки: запас — стіл, решта — 0."""
+        return self.supply_surface_mm if clearing == SUPPLY else 0.0
 
 
 def _rings(center: BoardPoint, step: float) -> Iterator[tuple[float, list[BoardPoint]]]:
@@ -386,4 +398,5 @@ def create_move_planner(cfg: dict, board: Board, board_map: BoardMap) -> MovePla
         cfg["robot"]["grasp_yaw_step_deg"],
         cfg["vision"]["merge_mm"],
         cfg["supply"]["spacing_mm"],
+        cfg["supply"]["surface_mm"],
     )

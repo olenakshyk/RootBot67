@@ -376,7 +376,7 @@ class Orchestrator:
         zone = supply_zone_of(cats, self.supply["group_gap_mm"], self.supply["margin_mm"])
         if zone is None:
             raise TemporaryError("No bot warriors found left of the board.")
-        if not self.manipulator.can_reach(zone, board_in_base):
+        if not self.manipulator.can_reach(zone, self.supply["surface_mm"], board_in_base):
             raise TemporaryError(
                 "The arm can't reach the far side of the supply."
                 " Move the warriors closer to the arm."

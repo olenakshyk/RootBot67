@@ -29,6 +29,7 @@ from rootbot.vision.observation import BoardObservation, PiecePosition
 
 AUTUMN = Path(__file__).resolve().parents[2] / "config" / "maps" / "autumn.yaml"
 C1, C2 = ClearingId(1), ClearingId(2)
+SUPPLY_SURFACE = -3
 BOARD_MM = (600.0, 545.0)
 FINGERS = FingerGeometry(tip_width_mm=18, tip_thickness_mm=22, max_opening_mm=70)
 MARGIN = 3
@@ -74,6 +75,7 @@ def planner(positions=None, cats=CATS, zone=ZONE):
         YAW_STEP_DEG,
         MATCH_MM,
         SUPPLY_SPACING_MM,
+        SUPPLY_SURFACE,
     )
     if cats is not None:  # None — запасу ще не шукали
         p.supply_zone = zone
@@ -375,6 +377,16 @@ def test_losses_go_to_free_spots_of_the_supply():
     assert p.bot_positions[SUPPLY] == CATS + spots
 
 
+def test_supply_ends_are_on_the_supply_surface_board_ends_on_the_board():
+    p = planner({C1: {BOT: [BoardPoint(50, 50), BoardPoint(50, 120)]}, C2: {}})
+    recruit = p.recruit(Recruit(C1, 1))[0]
+    assert (recruit.source_surface_mm, recruit.target_surface_mm) == (SUPPLY_SURFACE, 0)
+    loss = p.remove(C1, 1)[0]
+    assert (loss.source_surface_mm, loss.target_surface_mm) == (0, SUPPLY_SURFACE)
+    move = p.move(Move(C1, C2, 1))[0]
+    assert (move.source_surface_mm, move.target_surface_mm) == (0, 0)
+
+
 def test_supply_without_enough_cats_or_space_asks_for_a_scan_and_plans_nothing():
     p = planner({C1: {BOT: [BoardPoint(50, 50)]}}, cats=[BoardPoint(-20, 20)], zone=ZONE)
     with pytest.raises(ClearingNeedsScan, match="supply: 1 known bot piece positions, 2 needed"):
@@ -404,7 +416,7 @@ def config(score_track):
         "board": board,
         "game": {"win_points": 30},
         "robot": robot,
-        "supply": {"spacing_mm": SUPPLY_SPACING_MM},
+        "supply": {"spacing_mm": SUPPLY_SPACING_MM, "surface_mm": SUPPLY_SURFACE},
         "vision": {"merge_mm": MATCH_MM},
     }
 
