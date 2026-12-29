@@ -6,15 +6,18 @@ python -m rootbot.app.main
 Що робить:
 1. читає конфігурацію (config/default.yaml + config/local.yaml);
 2. створює компоненти: камера, рука, гріппер (одразу під'єднаний), Manipulator, Scanner, мапа,
-   PieceDetectorModel (раз: ваги й прогрів), Detector, MovePlanner, OperatorServer;
-3. передає їх Orchestrator і запускає його;
+   PieceDetectorModel (раз: ваги й прогрів), Detector, OperatorServer і його HTTP API (фоновий
+   потік), BoardMap (порожня карта дошки), MovePlanner;
+3. передає їх Orchestrator і запускає його; після кінця гри чекає «Play again» із застосунку
+   й починає нову партію (нові Orchestrator, BoardMap і MovePlanner, решта компонентів ті самі);
 4. помилки створення: TemporaryError -> повтор (startup.retries),
    FatalError -> зупинка з повідомленням;
 5. завершення (docs/hardware-and-safety.md -> Безпечне завершення): кінець гри - рука
    вгору й у home; Ctrl+C чи помилка - рука зупиняється на місці (stop) і нікуди не їде,
    далі її відводить людина (freedrive / Studio). Гріппер від'єднується при будь-якому
    завершенні, а відкривається лише після home наприкінці гри (інакше фігурка впаде там,
-   де рука стала). Далі рука й камера закриваються.
+   де рука стала). Далі рука й камера закриваються,
+   HTTP API зупиняється.
 
 Аргумент: --config <config>
 Коди виходу: 0 — нормально, 1 — фатальна помилка, 130 — Ctrl+C.
@@ -32,9 +35,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import TypeVar
 
+from rootbot.app.collisions.board_map import create_board_map
 from rootbot.app.move_planner import create_move_planner
+from rootbot.app.operator_api import start_operator_api
 from rootbot.app.operator_ui import OperatorServer, create_operator_server
-from rootbot.app.orchestrator import Orchestrator
+from rootbot.app.orchestrator import Orchestrator, wait_for_new_game
 from rootbot.common.errors import FatalError, TemporaryError
 from rootbot.config import ROOT, load_config
 from rootbot.game.board import create_board
@@ -92,7 +97,7 @@ def main(argv: list[str] | None = None) -> int:
     log_file = setup_logging(cfg)
     log.info(f"start, log: {log_file}")
 
-    arm = camera = gripper = server = None
+    arm = camera = gripper = server = api = None
     finished = False  # гра дійшла до кінця: лише тоді рука їде в home
     try:
         camera = create_with_retry("camera", lambda: create_camera(cfg), cfg)
@@ -112,20 +117,29 @@ def main(argv: list[str] | None = None) -> int:
             "PieceDetectorModel", lambda: create_piece_detector_model(cfg), cfg
         )
         detector = create_with_retry("Detector", lambda: create_detector(cfg, board, model), cfg)
-        planner = create_with_retry("MovePlanner", lambda: create_move_planner(cfg, board), cfg)
         server = create_with_retry("OperatorServer", lambda: create_operator_server(cfg), cfg)
-        Orchestrator(
-            arm=arm,
-            scanner=scanner,
-            detector=detector,
-            board=board,
-            planner=planner,
-            manipulator=manipulator,
-            server=server,
-            cfg=cfg,
-        ).run()
-        finished = True
-        return 0
+        api = create_with_retry("operator API", lambda: start_operator_api(server, cfg), cfg)
+        orchestrator_cfg = cfg["orchestrator"]
+        while True:
+            board_map = create_with_retry("BoardMap", lambda: create_board_map(cfg), cfg)
+            planner = create_with_retry(
+                "MovePlanner", lambda m=board_map: create_move_planner(cfg, board, m), cfg
+            )
+            Orchestrator(
+                arm=arm,
+                scanner=scanner,
+                detector=detector,
+                board=board,
+                board_map=board_map,
+                planner=planner,
+                manipulator=manipulator,
+                server=server,
+                cfg=cfg,
+            ).run()
+            wait_s = orchestrator_cfg["new_game_wait_s"]
+            if not wait_for_new_game(server, orchestrator_cfg["tick_period_s"], wait_s):
+                finished = True
+                return 0
     except FatalError as e:
         log.error(f"===ERROR===\n{e}")
         return 1
@@ -143,6 +157,8 @@ def main(argv: list[str] | None = None) -> int:
             close_or_report("arm", arm.close, server)
         if camera is not None:
             close_or_report("camera", camera.close, server)
+        if api is not None:
+            api.stop()
         log.info("===END===")
 
 

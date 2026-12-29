@@ -6,6 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from rootbot.app.jog_api import create_app
+from rootbot.common.types import Pose
 from rootbot.robot.arm import MockArm
 from rootbot.robot.gripper import MockGripper
 from rootbot.robot.jog import JogRefused, JogSession
@@ -41,7 +42,7 @@ def test_page_is_served_without_code(client):
 def test_wrong_or_missing_code_is_refused(client, session):
     assert post(client, "move/w", k="000000").status_code == 403
     assert client.get("/api/state").status_code == 403
-    assert session.arm.tcp_pose()[0] == 300
+    assert session.tcp()[0] == pytest.approx(300)
 
 
 def test_random_code_has_six_digits(session):
@@ -96,7 +97,7 @@ def test_gripper_and_points(client):
 
 
 def test_tool_down(client, session):
-    session.arm.move_pose([400, 10, 200, -89, 69, 143])
+    session.arm.move_pose(Pose.from_xyz_rpy(400, 10, 200, -89, 69, 143))
     assert post(client, "tool_down").json()["pose"] == [400, 10, 200, 180, 0, 143]
 
 
@@ -134,16 +135,21 @@ def test_saving_a_point_while_free_is_refused_but_lock_then_save_works(client):
 
 def test_target_goes_up_first_then_across_at_safe_height(client, session):
     session.arm.floor_z_mm = 280
-    session.arm.move_pose([215, 125, 289, 180, 0, 93])
+    session.arm.move_pose(Pose.from_xyz_rpy(215, 125, 289, 180, 0, 93))
     moves = []
     original = session.arm.move_pose
-    session.arm.move_pose = lambda pose, speed_mm_s=None: (moves.append(pose[:3]), original(pose))
+
+    def recording(pose, speed_mm_s=None):
+        moves.append(pose.to_xyz_rpy()[:3])
+        original(pose)
+
+    session.arm.move_pose = recording
     r = post(
         client, "targets", [{"label": "c1", "x": 0, "y": 0}, {"label": "c2", "x": 215, "y": -445}]
     )
     assert r.json()["targets"][1]["label"] == "c2" and moves == []  # задати цілі - не рух
     post(client, "go_target/1")
-    assert moves == [[215, 125, 360], [215, -445, 360]]
+    assert moves == [pytest.approx([215, 125, 360]), pytest.approx([215, -445, 360])]
 
 
 def test_go_without_target(client):
@@ -190,5 +196,5 @@ def test_too_many_wrong_codes_block_the_address(client):
 
 def test_safe_height_goes_straight_up(client, session):
     session.arm.floor_z_mm = 280
-    session.arm.move_pose([400, 10, 285, 180, 0, 90])
+    session.arm.move_pose(Pose.from_xyz_rpy(400, 10, 285, 180, 0, 90))
     assert post(client, "safe_height").json()["pose"] == [400, 10, 360, 180, 0, 90]

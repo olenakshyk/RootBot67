@@ -39,6 +39,10 @@ def detector(reference):
         ransac_reproj_px=3.0,
         min_inliers=40,
         min_homography_det=1e-9,
+        min_ncc=0.1,
+        edge_blur_mm=1.5,
+        seen_margin_mm=7.5,
+        min_seen_share=0.02,
     )
 
 
@@ -71,6 +75,17 @@ def test_finds_board_under_perspective(reference, detector):
         assert np.hypot(got.x - expected[0], got.y - expected[1]) < 1.0  # мм
 
 
+def test_returns_inlier_pairs_frame_px_to_reference_px(reference, detector):
+    frame, to_frame = camera_frame(reference, [(120, 80), (700, 110), (760, 540), (60, 500)])
+    found = detector.find(frame)
+    assert found is not None
+    assert len(found.frame_points_px) == len(found.board_points_px) >= 40  # min_inliers
+    assert found.px_per_mm == PX_PER_MM
+    for (x, y), board_px in zip(found.frame_points_px, found.board_points_px, strict=True):
+        expected = board_point_of(to_frame, x, y)  # мм
+        assert np.hypot(*(board_px / found.px_per_mm - expected)) < 3.0  # ransac_reproj_px
+
+
 def test_partial_view_sees_only_part_of_board(reference, detector):
     # кадр показує лише ліву половину дошки, збільшено
     frame, _ = camera_frame(reference, [(-100, -50), (1100, -50), (1100, 850), (-100, 850)])
@@ -84,3 +99,29 @@ def test_partial_view_sees_only_part_of_board(reference, detector):
 def test_no_board_on_frame(detector):
     noise = np.random.default_rng(5).integers(0, 255, (600, 800, 3), dtype=np.uint8)
     assert detector.find(noise) is None
+
+
+def test_edge_ncc_tells_right_homography_from_wrong(reference, detector):
+    frame, to_frame = camera_frame(reference, [(120, 80), (700, 110), (760, 540), (60, 500)])
+    to_ref = np.linalg.inv(to_frame)
+    shift = np.array([[1, 0, 60], [0, 1, 40], [0, 0, 1]], dtype=np.float64)  # +60, +40 мм
+    shifted = shift @ to_ref
+    assert detector.edge_ncc(frame, to_ref) > 0.5
+    assert detector.edge_ncc(frame, shifted) < 0.1
+
+
+def test_board_rejected_below_min_ncc(reference):
+    frame, _ = camera_frame(reference, [(120, 80), (700, 110), (760, 540), (60, 500)])
+    strict = BoardDetector(
+        reference,
+        PX_PER_MM,
+        ratio_test=0.75,
+        ransac_reproj_px=3.0,
+        min_inliers=40,
+        min_homography_det=1e-9,
+        min_ncc=1.01,
+        edge_blur_mm=1.5,
+        seen_margin_mm=7.5,
+        min_seen_share=0.02,
+    )
+    assert strict.find(frame) is None  # кореляція не буває більшою за 1
