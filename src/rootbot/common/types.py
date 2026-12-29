@@ -32,6 +32,14 @@ class Faction(Enum):
     LIZARDS = "lizards"
 
 
+class BonusReason(Enum):
+    """За що бот отримує ПО між ходами за сигналом оператора (камера цього не бачить)."""
+
+    CARD_GIVEN = "card_given"  # Poor Manual Dexterity: гравець мав би дати боту карту
+    BRUTAL_TACTICS = "brutal_tactics"  # гравець в атаці на бота скинув Brutal Tactics
+    STAND_AND_DELIVER = "stand_and_deliver"  # гравець зіграв проти бота Stand and Deliver!
+
+
 class PieceKind(Enum):
     """Вид фігурки, який розпізнає зір."""
 

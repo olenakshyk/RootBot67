@@ -221,6 +221,7 @@ function App() {
         ${playing && html`<${Todo} message=${state.message} />`}
         ${playing &&
         html`<${OtherSignals}
+          meta=${meta}
           sender=${sender}
           disabled=${offline}
           onEndGame=${() => setEnding(true)}

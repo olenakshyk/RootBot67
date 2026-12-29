@@ -40,8 +40,35 @@
         "title": "BattleOut",
         "type": "object"
       },
+      "BonusIn": {
+        "properties": {
+          "reason": {
+            "$ref": "#/components/schemas/BonusReason"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "title": "BonusIn",
+        "type": "object"
+      },
+      "BonusReason": {
+        "description": "За що бот отримує ПО між ходами за сигналом оператора (камера цього не бачить).",
+        "enum": [
+          "card_given",
+          "brutal_tactics",
+          "stand_and_deliver"
+        ],
+        "title": "BonusReason",
+        "type": "string"
+      },
       "DiceIn": {
         "properties": {
+          "armorers": {
+            "default": false,
+            "title": "Armorers",
+            "type": "boolean"
+          },
           "rolls": {
             "maxItems": 2,
             "minItems": 2,
@@ -55,6 +82,11 @@
             ],
             "title": "Rolls",
             "type": "array"
+          },
+          "sappers": {
+            "default": false,
+            "title": "Sappers",
+            "type": "boolean"
           },
           "vagabond_swords": {
             "anyOf": [
@@ -103,6 +135,13 @@
       "MetaOut": {
         "description": "Довідники для застосунку: у JS лишаються лише назви, кольори й значки.",
         "properties": {
+          "bonus_reasons": {
+            "items": {
+              "$ref": "#/components/schemas/BonusReason"
+            },
+            "title": "Bonus Reasons",
+            "type": "array"
+          },
           "craft_symbols": {
             "items": {
               "$ref": "#/components/schemas/Suit"
@@ -138,6 +177,7 @@
           "craft_symbols",
           "max_craft_cost",
           "factions",
+          "bonus_reasons",
           "die_max"
         ],
         "title": "MetaOut",
@@ -419,9 +459,19 @@
         "summary": "Meta"
       }
     },
-    "/signals/card-given": {
+    "/signals/bonus-score": {
       "post": {
-        "operationId": "card_given_signals_card_given_post",
+        "operationId": "bonus_score_signals_bonus_score_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BonusIn"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "202": {
             "content": {
@@ -430,9 +480,19 @@
               }
             },
             "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
-        "summary": "Card Given"
+        "summary": "Bonus Score"
       }
     },
     "/signals/dice": {

@@ -18,9 +18,9 @@
 | `your_turn()` | `YourTurn` | почати хід бота; під час ходу — «я допоміг, продовжуй» | [AUT-4](../autonomy.md#aut-4), [AUT-7](../autonomy.md#aut-7) |
 | `end_game()` | `EndGame` | кінець партії | [AUT-6](../autonomy.md#aut-6) |
 | `new_game()` | `NewGame` | «Play again» після кінця гри: нова партія без перезапуску програми | — |
-| `card_given()` | `CardGiven` | гравець мав би дати боту карту → бот отримує ПО | [AUT-5](../autonomy.md#aut-5) |
+| `bonus_score(reason)` | `BonusScore` | ПО бота між ходами (`BonusReason`): `card_given` — гравець мав би дати боту карту (Poor Manual Dexterity); `brutal_tactics` — гравець напав на бота й скинув Brutal Tactics; `stand_and_deliver` — гравець зіграв проти бота Stand and Deliver! | [AUT-5](../autonomy.md#aut-5) (`card_given`) |
 | `order_card(card)` | `OrderCardRevealed` | відкрита карта наказу: масть + вартість крафту | [AUT-1](../autonomy.md#aut-1) |
-| `dice_rolled(rolls, vagabond_swords)` | `DiceRolled` | кидок кубиків бою: кидок бота, підтверджений застосунком, або введений людиною | [AUT-2](../autonomy.md#aut-2), [AUT-3](../autonomy.md#aut-3) |
+| `dice_rolled(rolls, vagabond_swords, armorers=, sappers=)` | `DiceRolled` | кидок кубиків бою (кидок бота, підтверджений застосунком, або введений людиною) і карти захисника (Armorers, Sappers) | [AUT-2](../autonomy.md#aut-2), [AUT-3](../autonomy.md#aut-3) |
 | `current_state()` | — | поточний стан бота (`BotStatus`, нижче) | — |
 
 Для `Orchestrator`: `next_signal()` — наступний сигнал без очікування, `set_status(step=..., waiting_for=..., ...)` —
@@ -40,9 +40,9 @@ FastAPI + uvicorn у фоновому потоці програми (`main` за
 | `POST /signals/your-turn` | `your_turn()` | — | `202` |
 | `POST /signals/end-game` | `end_game()` | — | `202` |
 | `POST /signals/new-game` | `new_game()` | — | `202` |
-| `POST /signals/card-given` | `card_given()` | — | `202` |
+| `POST /signals/bonus-score` | `bonus_score(reason)` | `{"reason": "brutal_tactics"}` | `202` |
 | `POST /signals/order-card` | `order_card(card)` | `{"suit": "fox", "craft_cost": ["mouse", "mouse"]}` | `202` |
-| `POST /signals/dice` | `dice_rolled(rolls, vagabond_swords)` | `{"rolls": [3, 0], "vagabond_swords": null}` | `202` |
+| `POST /signals/dice` | `dice_rolled(rolls, vagabond_swords, armorers=, sappers=)` | `{"rolls": [3, 0], "vagabond_swords": null, "armorers": false, "sappers": false}` | `202` |
 | `GET /state` | `current_state()` | — | `200`, стан (нижче) |
 | `GET /meta` | — | — | `200`, довідники для застосунку (нижче) |
 | `GET /` | — | — | застосунок оператора (`app/static/`) |
@@ -50,7 +50,9 @@ FastAPI + uvicorn у фоновому потоці програми (`main` за
 - `suit`: `fox` / `rabbit` / `mouse` / `bird`; `craft_cost`: значення з `fox` / `rabbit` / `mouse` / `any`
   («?»), порожній чи відсутній — немає вартості крафту. Вартість має бути з колоди (FR-S8): 1–3 символи однієї
   масті, по одному `fox` / `rabbit` / `mouse`, 4 × `any` або нічого; інакше `422` з поясненням.
-- `rolls`: два кубики `0..game.die_max` (`0..3`); `vagabond_swords` (≥ 0) лише якщо захищається Бродяга.
+- `reason`: `card_given` / `brutal_tactics` / `stand_and_deliver`; скільки ПО за кожну, рахує бот (`game.bonus_points`).
+- `rolls`: два кубики `0..game.die_max` (`0..3`); `vagabond_swords` (≥ 0) лише якщо захищається Бродяга;
+  `armorers`, `sappers` (`true` / `false`, без них `false`): захисник скинув цю карту.
   Якщо кидав бот (`battle.rolls` у стані), `rolls` мають бути саме ці: застосунок лише показує кидок і підтверджує
   його, перекинути не можна (FR-S7).
 - Хибне тіло → `422`, сигнал у чергу не потрапляє.
@@ -104,6 +106,7 @@ FastAPI + uvicorn у фоновому потоці програми (`main` за
   "craft_symbols": ["fox", "rabbit", "mouse", "any"],
   "max_craft_cost": 4,
   "factions": ["marquise_bot", "eyrie", "alliance", "vagabond", "riverfolk", "lizards"],
+  "bonus_reasons": ["card_given", "brutal_tactics", "stand_and_deliver"],
   "die_max": 3
 }
 ```
@@ -124,7 +127,7 @@ FastAPI + uvicorn у фоновому потоці програми (`main` за
 | FR-S2 | На запит віддає поточний стан (`BotStatus`): `step`, `waiting_for` (`WaitingFor`: `your_turn` / `order_card` / `dice` / `new_game`, або порожнє — бот зайнятий), `scores`, `message`, `error`, `phase`, `day_again`, `stuck_on`, `game_over`, `battle`, `winner`, `notice`, `cards_left`. |
 | FR-S3 | `waiting_for` підказує застосунку, яку кнопку чи форму показати зараз. |
 | FR-S4 | Можлива фізична червона кнопка (ESP32), що надсилає ті самі сигнали ([ADR 0006](../decisions/0006-operator-app.md)). |
-| FR-S5 | Приймає лише сигнал, якого бот чекає зараз: `EndGame` — завжди; `WaitingFor.YOUR_TURN` → `YourTurn`, `CardGiven` (лише в хід людей); `ORDER_CARD` → `OrderCardRevealed`; `DICE` → `DiceRolled`; `NEW_GAME` → `NewGame`. Будь-який інший сигнал (зокрема коли `waiting_for` порожнє, бот зайнятий) відхиляє з `SignalRejected` — застосунок отримує помилку. |
+| FR-S5 | Приймає лише сигнал, якого бот чекає зараз: `EndGame` — завжди; `WaitingFor.YOUR_TURN` → `YourTurn`, `BonusScore` (лише в хід людей); `ORDER_CARD` → `OrderCardRevealed`; `DICE` → `DiceRolled`; `NEW_GAME` → `NewGame`. Будь-який інший сигнал (зокрема коли `waiting_for` порожнє, бот зайнятий) відхиляє з `SignalRejected` — застосунок отримує помилку. |
 | FR-S6 | Прийнявши `YourTurn`, `OrderCardRevealed`, `DiceRolled` чи `NewGame`, одразу ставить `waiting_for = None`: повторне натискання (подвійний тап) відхиляється. Перевірка, постановка в чергу й скидання — одна атомарна дія під замком. |
 | FR-S7 | `dice_rolled` перевіряє кидок до черги: рівно два цілі значення `0..die_max` (`game.die_max` у конфігу; список із JSON стає кортежем), `vagabond_swords` — порожнє або ціле `>= 0`; якщо в стані є кидок бота (`battle.rolls`), кидок має з ним збігатися. Некоректний кидок відхиляє з `InvalidSignal` (підклас `SignalRejected`, HTTP → `422`). |
 | FR-S8 | Карта наказу коректна ще до черги: `OrderCard` сам перевіряє, що масть не `ANY` (це лише «?» у вартості крафту), а у вартості крафту немає `BIRD` і така вартість є в колоді (`craft_cost_in_deck`) (`ValueError`, HTTP → `422`). |
@@ -153,13 +156,14 @@ FastAPI + uvicorn у фоновому потоці програми (`main` за
 | `waiting_for: "your_turn"`, `error` без `stuck_on` | хід перервано | «Start bot turn» → `your-turn` |
 | `notice` (`kind: "birdsong"`) | повідомлення бота: «оглянув дошку, нарахував N ПО» і смужка до наступного кроку | читає |
 | `waiting_for: "order_card"` | карта наказу | масть і вартість крафту → `order-card`; неіснуючу вартість бот відхиляє, помилка під кнопкою |
-| `waiting_for: "dice"`, `battle.rolls` | бій, кинув бот | «Roll the dice»: кубики котяться до кидка бота й він іде назад `dice`; для Бродяги спершу його мечі |
-| `waiting_for: "dice"`, `battle.rolls: null` | бій, кидають люди | вибирає, що випало на кожному кубику, → `dice` |
+| `waiting_for: "dice"`, `battle.rolls` | бій, кинув бот | «Roll the dice»: кубики котяться до кидка бота; коли впали, позначити Armorers / Sappers, якщо захисник їх скинув, і «Send to the bot» → `dice`; для Бродяги спершу його мечі |
+| `waiting_for: "dice"`, `battle.rolls: null` | бій, кидають люди | вибирає, що випало на кожному кубику, і карти захисника → `dice` |
 | `waiting_for: null` | бот ходить | тримає руки подалі від дошки |
 | `game_over` (`waiting_for: "new_game"`) | кінець гри: переможець, фінальний рахунок | розставляє дошку заново, «Play again» → `new-game` |
 
-На всіх екранах, крім кінця гри: рахунок, `message` («For the players») і «Other signals»: «Card given to bot»
-(`card-given`), «End game» (`end-game`, з підтвердженням). Після сигналу кнопка неактивна, поки стан бота не
+На всіх екранах, крім кінця гри: рахунок, `message` («For the players») і «Other signals»: кнопки ПО між ходами за
+`meta.bonus_reasons` («Card given to bot», «Brutal Tactics», «Stand and Deliver!» → `bonus-score`; скільки ПО, сторінка
+не пише — це рахує бот) і «End game» (`end-game`, з підтвердженням). Після сигналу кнопка неактивна, поки стан бота не
 зміниться (до 8 с), щоб не надіслати двічі. Без зв'язку сторінка показує останній стан і не дає надсилати.
 Інтерфейс англійською; шрифти лежать у `app/static/vendor/fonts/`.
 Екран гри вміщається у висоту без прокрутки (перевірено на 375 × 812 і 1024 × 768): розміри підлаштовуються під

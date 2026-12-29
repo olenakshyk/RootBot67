@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from rootbot.app.operator_api import create_app, start_operator_api
 from rootbot.app.operator_ui import (
     BattleInfo,
-    CardGiven,
+    BonusScore,
     DiceRolled,
     EndGame,
     NewGame,
@@ -21,8 +21,10 @@ from rootbot.app.operator_ui import (
     YourTurn,
 )
 from rootbot.common.errors import TemporaryError
-from rootbot.common.types import ClearingId, Faction, OrderCard, Suit
+from rootbot.common.types import BonusReason, ClearingId, Faction, OrderCard, Suit
 from rootbot.config import ROOT
+
+CARD_GIVEN = BonusReason.CARD_GIVEN
 
 EMPTY_STATE = {
     "step": "starting",
@@ -65,9 +67,25 @@ def signals(server):
 
 def test_simple_signals_in_order(client, server):
     waiting(server, WaitingFor.YOUR_TURN)
-    for path in ("card-given", "your-turn", "end-game"):
+    assert client.post("/signals/bonus-score", json={"reason": "card_given"}).status_code == 202
+    for path in ("your-turn", "end-game"):
         assert client.post(f"/signals/{path}").status_code == 202
-    assert signals(server) == [CardGiven(), YourTurn(), EndGame()]
+    assert signals(server) == [BonusScore(CARD_GIVEN), YourTurn(), EndGame()]
+
+
+def test_bonus_scores(client, server):
+    waiting(server, WaitingFor.YOUR_TURN)
+    for reason in BonusReason:
+        r = client.post("/signals/bonus-score", json={"reason": reason.value})
+        assert r.status_code == 202
+    assert signals(server) == [BonusScore(reason) for reason in BonusReason]
+
+
+@pytest.mark.parametrize("body", [{"reason": "dominance"}, {}, None])
+def test_bad_bonus_score(client, server, body):
+    waiting(server, WaitingFor.YOUR_TURN)
+    assert client.post("/signals/bonus-score", json=body).status_code == 422
+    assert signals(server) == []
 
 
 def test_new_game_only_after_game_over(client, server):
@@ -142,6 +160,13 @@ def test_dice(client, server):
     assert signals(server) == [DiceRolled((3, 0)), DiceRolled((1, 2), 2)]
 
 
+def test_dice_with_defender_cards(client, server):
+    waiting(server, WaitingFor.DICE)
+    r = client.post("/signals/dice", json={"rolls": [3, 1], "armorers": True, "sappers": True})
+    assert r.status_code == 202
+    assert signals(server) == [DiceRolled((3, 1), None, armorers=True, sappers=True)]
+
+
 @pytest.mark.parametrize(
     "body",
     [
@@ -150,6 +175,8 @@ def test_dice(client, server):
         {"rolls": [1]},
         {"rolls": [1, 2, 3]},
         {"rolls": [1, 2], "vagabond_swords": -1},
+        {"rolls": [1, 2], "armorers": 1},
+        {"rolls": [1, 2], "sappers": "yes"},
     ],
 )
 def test_bad_dice(client, server, body):
@@ -227,6 +254,7 @@ def test_meta(client):
         "craft_symbols": ["fox", "rabbit", "mouse", "any"],
         "max_craft_cost": 4,
         "factions": [f.value for f in Faction],
+        "bonus_reasons": ["card_given", "brutal_tactics", "stand_and_deliver"],
         "die_max": 3,
     }
 

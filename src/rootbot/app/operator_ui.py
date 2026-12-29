@@ -34,7 +34,7 @@ from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import Any
 
-from rootbot.common.types import ClearingId, Faction, OrderCard
+from rootbot.common.types import BonusReason, ClearingId, Faction, OrderCard
 
 
 @dataclass(frozen=True)
@@ -53,8 +53,12 @@ class NewGame:
 
 
 @dataclass(frozen=True)
-class CardGiven:
-    """Гравець мав би дати боту карту (Poor Manual Dexterity): бот отримує ПО (тимчасово: AUT-5)."""
+class BonusScore:
+    """ПО бота між ходами, яких камера не бачить: гравець мав би дати боту карту (Poor Manual
+    Dexterity, тимчасово: AUT-5), скинув проти бота Brutal Tactics чи зіграв Stand and Deliver!.
+    Скільки ПО за кожну причину — game.bonus_points."""
+
+    reason: BonusReason
 
 
 @dataclass(frozen=True)
@@ -74,9 +78,11 @@ class DiceRolled:
 
     rolls: tuple[int, int]
     vagabond_swords: int | None = None  # непошкоджені мечі, якщо захищається Бродяга
+    armorers: bool = False  # захисник скинув Armorers: влучання від кубика по ньому скасовано
+    sappers: bool = False  # захисник скинув Sappers: +1 влучання по боту
 
 
-Signal = YourTurn | EndGame | NewGame | CardGiven | OrderCardRevealed | DiceRolled
+Signal = YourTurn | EndGame | NewGame | BonusScore | OrderCardRevealed | DiceRolled
 
 
 class WaitingFor(Enum):
@@ -97,7 +103,7 @@ class Phase(Enum):
 
 
 ACCEPTED_SIGNALS: dict[WaitingFor | None, tuple[type[Signal], ...]] = {
-    WaitingFor.YOUR_TURN: (YourTurn, CardGiven),
+    WaitingFor.YOUR_TURN: (YourTurn, BonusScore),
     WaitingFor.ORDER_CARD: (OrderCardRevealed,),
     WaitingFor.DICE: (DiceRolled,),
     WaitingFor.NEW_GAME: (NewGame,),
@@ -189,21 +195,29 @@ class OperatorServer:
     def new_game(self) -> None:
         self._accept(NewGame())
 
-    def card_given(self) -> None:
-        self._accept(CardGiven())
+    def bonus_score(self, reason: BonusReason) -> None:
+        self._accept(BonusScore(reason))
 
     def order_card(self, card: OrderCard) -> None:
         """Приймає карту наказу. Масті перевіряє сам OrderCard: некоректну карту не створити."""
         self._accept(OrderCardRevealed(card))
 
-    def dice_rolled(self, rolls: Sequence[int], vagabond_swords: int | None = None) -> None:
-        """Приймає кидок: два цілі 0..die_max, мечі Бродяги — None або ціле >= 0. Якщо кидав бот
-        (BattleInfo.rolls), кидок має бути саме його: перезавантаживши сторінку, не перекинеш.
+    def dice_rolled(
+        self,
+        rolls: Sequence[int],
+        vagabond_swords: int | None = None,
+        *,
+        armorers: bool = False,
+        sappers: bool = False,
+    ) -> None:
+        """Приймає кидок: два цілі 0..die_max, мечі Бродяги — None або ціле >= 0, карти захисника
+        armorers / sappers. Якщо кидав бот (BattleInfo.rolls), кидок має бути саме його:
+        перезавантаживши сторінку, не перекинеш.
 
         Список із JSON стає кортежем. Некоректний кидок піднімає InvalidSignal з описом, що не так.
         """
         self._check_dice(rolls, vagabond_swords)
-        self._accept(DiceRolled((rolls[0], rolls[1]), vagabond_swords))
+        self._accept(DiceRolled((rolls[0], rolls[1]), vagabond_swords, armorers, sappers))
 
     def current_state(self) -> BotStatus:
         with self._lock:

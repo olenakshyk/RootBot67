@@ -935,6 +935,49 @@ legend {
 .swords + .tray {
   margin-top: 20px;
 }
+
+/* Карти, які захисник скинув у бою (Armorers, Sappers): перемикачі під лотком */
+.defender-cards {
+  margin-top: 20px;
+}
+.card-toggles {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.card-toggle {
+  appearance: none;
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 2.5px solid var(--ink);
+  border-radius: 12px;
+  background: var(--parchment-light);
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+  box-shadow: 0 3px 0 var(--ink);
+  transition:
+    transform 140ms ease,
+    background 140ms ease;
+}
+.card-toggle b {
+  font: 1.2rem/1.1 var(--display);
+}
+.card-toggle small {
+  font-size: 0.9rem;
+  line-height: 1.25;
+}
+.card-toggle[aria-pressed="true"] {
+  background: var(--marquise);
+  color: #fff;
+  text-shadow: 0 1px 0 rgba(43, 31, 27, 0.55);
+  transform: translateY(-3px);
+  box-shadow: 0 6px 0 var(--ink);
+}
+.card-toggle[aria-disabled="true"] {
+  cursor: not-allowed;
+}
 .tray-dice {
   display: flex;
   justify-content: center;
@@ -1363,9 +1406,10 @@ dialog::backdrop {
   }
   .others-row {
     display: flex;
+    flex-wrap: wrap;
   }
   .others-row > * {
-    flex: 1;
+    flex: 1 1 140px;
   }
 }
 @media (max-width: 360px) {
@@ -1575,6 +1619,24 @@ html::-webkit-scrollbar {
     margin-top: 8px;
     font-size: 0.9rem;
   }
+  .defender-cards {
+    margin-top: 10px;
+  }
+  .defender-cards .hint {
+    display: none; /* «немає — просто надішли» видно й так: кнопка надсилання одразу під картами */
+  }
+  .card-toggle {
+    padding: 6px 10px;
+  }
+  .card-toggle b {
+    font-size: 1.05rem;
+  }
+  .card-toggle small {
+    display: none; /* лише назва карти; що вона робить — у підказці кнопки (title) */
+  }
+  .die-faces .face {
+    height: 40px;
+  }
   .others h2 {
     font-size: 1rem;
   }
@@ -1614,6 +1676,15 @@ html::-webkit-scrollbar {
   .swords .face {
     height: 40px;
   }
+  .defender-cards {
+    margin-top: 12px;
+  }
+  .defender-cards .hint {
+    display: none;
+  }
+  .card-toggle {
+    padding: 7px 12px;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1623,6 +1694,7 @@ html::-webkit-scrollbar {
   .card,
   .token,
   .face,
+  .card-toggle,
   .flying {
     transition: none;
   }

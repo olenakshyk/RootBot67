@@ -40,23 +40,23 @@ flowchart TD
     turn["<b>?</b><br/><small>turn</small>"]:::control
     steps["▸ Хід бота<br/><small>steps</small>"]:::subtree
     abort["AbortTurn"]:::action
-    cardGiven["<b>→</b><br/><small>card given</small>"]:::control
-    pending(["CardGivenPending?"]):::condition
+    bonusScore["<b>→</b><br/><small>bonus score</small>"]:::control
+    pending(["BonusScorePending?"]):::condition
     retryScore{"↻ N"}:::decorator
-    score["ScoreCardGiven"]:::action
+    score["ScoreBetweenTurns"]:::action
     idle["Idle"]:::action
 
     root --- signals
     root --- whatNow
     whatNow --- botTurn
-    whatNow --- cardGiven
+    whatNow --- bonusScore
     whatNow --- idle
     botTurn --- turnRequested
     botTurn --- turn
     turn --- steps
     turn --- abort
-    cardGiven --- pending
-    cardGiven --- retryScore
+    bonusScore --- pending
+    bonusScore --- retryScore
     retryScore --- score
 
     classDef control fill:#e8e8e8,stroke:#444,stroke-width:2px,color:#000
@@ -67,13 +67,15 @@ flowchart TD
 ```
 
 
-- `what now`: хід бота, якщо його попросили → «Карту дано», якщо є → інакше `Idle` (чекати «Хід бота»).
+- `what now`: хід бота, якщо його попросили → ПО між ходами («Карту дано», Brutal Tactics, Stand and Deliver!), якщо
+  є → інакше `Idle` (чекати «Хід бота»).
 - `turn`: якщо хід дав `FAILURE` — люди набрали 30 ПО (`NobodyWon?`), бот набрав 30 ПО, щойно їх додано (`↻ N`
   тоді не повторює крок), або впав крок без повтору (`StartTurn`,
   `WaitOrderCard`), — `AbortTurn` відправляє руку в home (збій руки — лише в лозі й статусі), забуває незавершені дії
   й завершує хід.
-- `CardGivenPending?` — є невраховане «Карту дано» або його незавершена дія; `ScoreCardGiven` чекає
-  `orchestrator.card_given_delay_s`, потім рука пересуває жетон рахунку, і лише тоді +ПО.
+- `BonusScorePending?` — є невраховані ПО між ходами (сигнал `BonusScore`) або їхня незавершена дія;
+  `ScoreBetweenTurns` по черзі чекає `orchestrator.bonus_score_delay_s`, потім рука пересуває жетон рахунку, і лише
+  тоді +ПО.
 
 ### 2. Хід бота
 

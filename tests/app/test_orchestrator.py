@@ -18,13 +18,23 @@ from rootbot.app.operator_ui import (
 )
 from rootbot.app.orchestrator import Orchestrator, wait_for_new_game
 from rootbot.common.errors import FatalError
-from rootbot.common.types import BoardPoint, ClearingId, Faction, OrderCard, PieceCounts, Suit
+from rootbot.common.types import (
+    BoardPoint,
+    BonusReason,
+    ClearingId,
+    Faction,
+    OrderCard,
+    PieceCounts,
+    Suit,
+)
 from rootbot.config import load_config
 from rootbot.game.actions import Move
 from rootbot.game.board import load_board
 from rootbot.game.state import BOT
 from rootbot.robot.manipulator import SUPPLY
 from rootbot.vision.observation import BoardObservation, RecheckReason, RecheckRequest
+
+CARD_GIVEN = BonusReason.CARD_GIVEN
 
 AUTUMN = Path(__file__).resolve().parents[2] / "config" / "maps" / "autumn.yaml"
 C = ClearingId
@@ -109,7 +119,7 @@ def obs(pieces, scores=None) -> BoardObservation:
 def make(observations, **game):
     cfg = load_config()
     cfg["orchestrator"]["tick_period_s"] = 0
-    cfg["orchestrator"]["card_given_delay_s"] = 0
+    cfg["orchestrator"]["bonus_score_delay_s"] = 0
     cfg["orchestrator"]["notice_s"] = 0
     cfg["game"]["dice"] = "manual"  # кидок у тестах задає тест; кидок бота — dice="software"
     cfg["game"].update(game)
@@ -495,20 +505,20 @@ def test_card_given_moves_the_token_after_the_delay_then_scores(monkeypatch):
     clock = Clock()
     monkeypatch.setattr("rootbot.app.orchestrator.time", clock)
     o, fakes, server = make([BEFORE_BATTLE])
-    o.planner.score_track, o.card_given_delay_s = TRACK, 4
+    o.planner.score_track, o.bonus_score_delay_s = TRACK, 4
     tick_until(o, waiting(server, WaitingFor.YOUR_TURN))
-    server.card_given()
+    server.bonus_score(CARD_GIVEN)
     for _ in range(3):
         o.tree.tick()
     assert fakes.calls == []
     assert o.ctx.state.scores.get(BOT, 0) == 0
-    assert server.current_state().message == "card given: the arm moves the score token in 4 s"
+    assert server.current_state().message == "the arm moves the score token in 4 s"
 
     clock.now = 4.0
     o.tree.tick()
     assert fakes.calls == [f"move {TRACK[0]} -> {TRACK[1]}"]
     assert o.ctx.state.scores[BOT] == 1
-    assert o.ctx.cards_given == 0
+    assert o.ctx.bonus_scores == []
 
 
 def test_failed_token_move_waits_for_human_and_scores_once():
@@ -516,7 +526,7 @@ def test_failed_token_move_waits_for_human_and_scores_once():
     o.planner.score_track = TRACK
     fakes.moves_to_fail = o.step_retries + 1
     tick_until(o, waiting(server, WaitingFor.YOUR_TURN))
-    server.card_given()
+    server.bonus_score(CARD_GIVEN)
     tick_until(o, lambda: server.current_state().step.startswith("needs help"))
     assert server.current_state().error is not None
     assert o.ctx.state.scores.get(BOT, 0) == 0
@@ -532,9 +542,9 @@ def test_failed_token_move_waits_for_human_and_scores_once():
 
 def test_card_given_without_score_track_scores_at_once():
     o, fakes, server = make([BEFORE_BATTLE])
-    o.card_given_delay_s = 4
+    o.bonus_score_delay_s = 4
     tick_until(o, waiting(server, WaitingFor.YOUR_TURN))
-    server.card_given()
+    server.bonus_score(CARD_GIVEN)
     o.tree.tick()
     assert o.ctx.state.scores[BOT] == 1
     assert not any(c.startswith("move") for c in fakes.calls)
@@ -602,7 +612,7 @@ def test_card_given_reaching_win_points_ends_the_game():
     o.planner.score_track = TRACK
     o.ctx.state.scores[BOT] = 29
     tick_until(o, waiting(server, WaitingFor.YOUR_TURN))
-    server.card_given()
+    server.bonus_score(CARD_GIVEN)
     tick_until(o, lambda: o.ctx.game_over)
     o.run()
 
@@ -611,6 +621,12 @@ def test_card_given_reaching_win_points_ends_the_game():
     status = server.current_state()
     assert status.step == "game over"
     assert status.message == "bot reached 30 VP: game over"
+
+
+def test_every_bonus_reason_needs_points():
+    cfg_points = {"card_given": 1, "brutal_tactics": 1}  # без stand_and_deliver
+    with pytest.raises(FatalError, match="stand_and_deliver"):
+        make([BEFORE_BATTLE], bonus_points=cfg_points)
 
 
 @pytest.mark.parametrize(
@@ -625,9 +641,66 @@ def test_unsupported_dice_stop_at_construction(dice, error):
 def test_card_given_scores_when_idle():
     o, fakes, server = make([BEFORE_BATTLE])
     tick_until(o, waiting(server, WaitingFor.YOUR_TURN))
-    server.card_given()
-    tick_until(o, lambda: o.ctx.cards_given == 0)
+    server.bonus_score(CARD_GIVEN)
+    tick_until(o, lambda: not o.ctx.bonus_scores)
     assert o.ctx.state.scores[BOT] == 1
+
+
+def test_card_scores_between_turns_add_up():
+    o, fakes, server = make([BEFORE_BATTLE])
+    tick_until(o, waiting(server, WaitingFor.YOUR_TURN))  # хід людей: ПО можна давати
+    server.bonus_score(BonusReason.BRUTAL_TACTICS)
+    server.bonus_score(BonusReason.STAND_AND_DELIVER)
+    server.bonus_score(CARD_GIVEN)
+    tick_until(o, lambda: not o.ctx.bonus_scores)
+    assert o.ctx.state.scores[BOT] == 3
+
+
+def record_messages(server):
+    """Усі повідомлення людям (message), які Orchestrator ставив у статус."""
+    messages = []
+    set_status = server.set_status
+
+    def spy(**changes):
+        if "message" in changes:
+            messages.append(changes["message"])
+        set_status(**changes)
+
+    server.set_status = spy
+    return messages
+
+
+def battle(observations, rolls, **cards):
+    """Хід із боєм на галявині 1 (карта лиса) з кидком rolls і картами захисника cards."""
+    o, fakes, server = make(observations)
+    messages = record_messages(server)
+    tick_until(o, waiting(server, WaitingFor.YOUR_TURN))
+    server.your_turn()
+    tick_until(o, waiting(server, WaitingFor.ORDER_CARD))
+    server.order_card(FOX_1)
+    tick_until(o, waiting(server, WaitingFor.DICE))
+    server.dice_rolled(rolls, **cards)
+    tick_until(o, removing(server))  # бій скінчився: люди знімають втрати
+    return o, fakes, messages
+
+
+def test_battle_scores_for_enemy_buildings():
+    with_building = obs(
+        {
+            C(1): {BOT: PieceCounts(warriors=5), EYRIE: PieceCounts(warriors=1, buildings=1)},
+            C(2): {EYRIE: PieceCounts(warriors=2)},
+        }
+    )
+    o, fakes, messages = battle([with_building, AFTER_BATTLE], (3, 0))
+    assert o.ctx.state.scores[BOT] == 3  # Світанок 2 + будівля 1
+    assert f"{EYRIE.value}: remove 2 in clearing 1 (1 of them buildings or tokens)" in messages
+
+
+def test_defender_cards_change_the_battle():
+    o, fakes, messages = battle([BEFORE_BATTLE, AFTER_BATTLE], (3, 1), armorers=True, sappers=True)
+    assert f"{EYRIE.value}: remove 0 in clearing 1" in messages
+    to_supply = [c for c in fakes.calls if c.endswith(f"-> {SUPPLY}")]
+    assert len(to_supply) == 2  # 1 з кубика + 1 Sappers
 
 
 def test_win_points_end_the_game():
@@ -675,8 +748,8 @@ def test_score_token_is_moved(track):
     o, fakes, server = make([BEFORE_BATTLE])
     o.planner.score_track = track
     tick_until(o, waiting(server, WaitingFor.YOUR_TURN))
-    server.card_given()
-    tick_until(o, lambda: o.ctx.cards_given == 0)
+    server.bonus_score(CARD_GIVEN)
+    tick_until(o, lambda: not o.ctx.bonus_scores)
     assert fakes.calls == [f"move {track[0]} -> {track[1]}"]
 
 

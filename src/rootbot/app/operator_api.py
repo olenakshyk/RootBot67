@@ -27,7 +27,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 
 from rootbot.app.operator_ui import (
     InvalidSignal,
@@ -41,6 +41,7 @@ from rootbot.common.types import (
     CARD_SUITS,
     CRAFT_SUITS,
     MAX_CRAFT_COST,
+    BonusReason,
     Faction,
     OrderCard,
     Suit,
@@ -59,6 +60,12 @@ class OrderCardIn(BaseModel):
 class DiceIn(BaseModel):
     rolls: tuple[int, int]
     vagabond_swords: int | None = Field(default=None, ge=0)
+    armorers: StrictBool = False  # захисник скинув Armorers
+    sappers: StrictBool = False  # захисник скинув Sappers
+
+
+class BonusIn(BaseModel):
+    reason: BonusReason  # за що ПО; скільки — game.bonus_points
 
 
 class BattleOut(BaseModel):
@@ -97,6 +104,7 @@ class MetaOut(BaseModel):
     craft_symbols: list[Suit]  # символи вартості крафту
     max_craft_cost: int  # найбільше символів у вартості крафту
     factions: list[Faction]
+    bonus_reasons: list[BonusReason]  # за що оператор може дати боту ПО між ходами
     die_max: int  # кубик бою: 0..die_max
 
 
@@ -132,9 +140,9 @@ def create_app(server: OperatorServer, cors_origins: list[str] | None = None) ->
     def new_game() -> None:
         server.new_game()
 
-    @app.post("/signals/card-given", status_code=accepted)
-    def card_given() -> None:
-        server.card_given()
+    @app.post("/signals/bonus-score", status_code=accepted)
+    def bonus_score(bonus: BonusIn) -> None:
+        server.bonus_score(bonus.reason)
 
     @app.post("/signals/order-card", status_code=accepted)
     def order_card(card: OrderCardIn) -> None:
@@ -147,7 +155,9 @@ def create_app(server: OperatorServer, cors_origins: list[str] | None = None) ->
 
     @app.post("/signals/dice", status_code=accepted)
     def dice(roll: DiceIn) -> None:
-        server.dice_rolled(roll.rolls, roll.vagabond_swords)
+        server.dice_rolled(
+            roll.rolls, roll.vagabond_swords, armorers=roll.armorers, sappers=roll.sappers
+        )
 
     @app.get("/state")
     def state() -> StateOut:
@@ -188,6 +198,7 @@ def create_app(server: OperatorServer, cors_origins: list[str] | None = None) ->
             craft_symbols=list(CRAFT_SUITS),
             max_craft_cost=MAX_CRAFT_COST,
             factions=list(Faction),
+            bonus_reasons=list(BonusReason),
             die_max=server.die_max,
         )
 

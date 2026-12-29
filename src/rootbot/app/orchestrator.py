@@ -36,7 +36,7 @@ from rootbot.app.move_planner import ClearingNeedsScan, MovePlanner
 from rootbot.app.operator_ui import (
     ANSWERS,
     BattleInfo,
-    CardGiven,
+    BonusScore,
     DiceRolled,
     EndGame,
     NewGame,
@@ -48,7 +48,7 @@ from rootbot.app.operator_ui import (
     YourTurn,
 )
 from rootbot.common.errors import FatalError, TemporaryError
-from rootbot.common.types import ClearingId, Faction, OrderCard
+from rootbot.common.types import BonusReason, ClearingId, Faction, OrderCard
 from rootbot.game import marquise_bot as bot
 from rootbot.game.actions import Battle, BattleResult, Move, Recruit, Score
 from rootbot.game.board import Board
@@ -86,7 +86,7 @@ class TurnContext:
     waiting_for: WaitingFor | None = None  # запит до людини, відповідь на який ще не прочитано
     game_over: bool = False
     winner: Faction | None = None  # хто набрав win_points
-    cards_given: int = 0
+    bonus_scores: list[Score] = field(default_factory=list)  # ПО між ходами, ще не дії
     order_cards: list[OrderCard] = field(default_factory=list)
     dice: list[DiceRolled] = field(default_factory=list)
     # хід
@@ -129,7 +129,11 @@ class Orchestrator:
         self.server = server
         self.tick_period_s: float = cfg["orchestrator"]["tick_period_s"]
         self.step_retries: int = cfg["orchestrator"]["step_retries"]
-        self.card_given_delay_s: float = cfg["orchestrator"]["card_given_delay_s"]
+        self.bonus_score_delay_s: float = cfg["orchestrator"]["bonus_score_delay_s"]
+        self.bonus_points: dict[str, int] = cfg["game"]["bonus_points"]
+        missing = [r.value for r in BonusReason if r.value not in self.bonus_points]
+        if missing:
+            raise FatalError(f"game.bonus_points: no VP for {missing}")
         self.notice_s: float = cfg["orchestrator"]["notice_s"]
         self.max_rechecks: int = cfg["camera"]["max_rechecks"]
         self.win_points: int = cfg["game"]["win_points"]
@@ -219,19 +223,19 @@ class Orchestrator:
             memory=False,
             children=[Check("TurnRequested?", lambda: self.ctx.turn_requested), turn],
         )
-        card_given = py_trees.composites.Sequence(
-            "card given",
+        bonus_score = py_trees.composites.Sequence(
+            "bonus score",
             memory=False,
             children=[
                 Check(
-                    "CardGivenPending?",
-                    lambda: self.ctx.cards_given > 0 or bool(self.ctx.arm_actions),
+                    "BonusScorePending?",
+                    lambda: bool(self.ctx.bonus_scores) or bool(self.ctx.arm_actions),
                 ),
-                retry(ScoreCardGiven(self)),
+                retry(ScoreBetweenTurns(self)),
             ],
         )
         what_now = py_trees.composites.Selector(
-            "what now", memory=False, children=[bot_turn, card_given, Idle(self)]
+            "what now", memory=False, children=[bot_turn, bonus_score, Idle(self)]
         )
         return py_trees.composites.Sequence(
             "root", memory=False, children=[ReadSignals(self), what_now]
@@ -464,8 +468,9 @@ class ReadSignals(Step):
                     ctx.game_over = True
                 case NewGame():  # сервер приймає його лише після кінця гри
                     log.info("new game: ignored, this game is not over")
-                case CardGiven():
-                    ctx.cards_given += 1
+                case BonusScore(reason=reason):
+                    points = self.o.bonus_points[reason.value]
+                    ctx.bonus_scores.append(bot.bonus_score(reason, points=points))
                 case OrderCardRevealed(card=card):
                     ctx.order_cards.append(card)
                 case DiceRolled():
@@ -479,10 +484,11 @@ class Idle(Step):
         return Status.RUNNING
 
 
-class ScoreCardGiven(Step):
-    """«Карту дано» між ходами: через orchestrator.card_given_delay_s рука пересуває жетон рахунку,
-    лише потім +ПО. Без доріжки рахунку переміщень немає — ПО одразу. Карта стає дією один раз
-    (cards_given -1), тож повтор продовжує ту саму дію."""
+class ScoreBetweenTurns(Step):
+    """ПО між ходами (BonusScore: «Карту дано», Brutal Tactics, Stand and Deliver!) по черзі: через
+    orchestrator.bonus_score_delay_s рука пересуває жетон рахунку, лише потім +ПО. Без доріжки
+    рахунку переміщень немає — ПО одразу. Кожне ПО стає дією один раз (знімається з bonus_scores),
+    тож повтор продовжує ту саму дію."""
 
     def initialise(self) -> None:
         self.due: float | None = None
@@ -491,15 +497,14 @@ class ScoreCardGiven(Step):
         o, ctx = self.o, self.o.ctx
         if not ctx.arm_actions:
             if self.due is None:
-                delay = o.card_given_delay_s if o.planner.score_track else 0.0
+                delay = o.bonus_score_delay_s if o.planner.score_track else 0.0
                 self.due = time.monotonic() + delay
                 if delay:
-                    o.status(message=f"card given: the arm moves the score token in {delay:g} s")
+                    o.status(message=f"the arm moves the score token in {delay:g} s")
             if time.monotonic() < self.due:
                 return Status.RUNNING
-            score = bot.card_given(points=o.game["traits"]["card_given_points"])
+            score = ctx.bonus_scores.pop(0)
             ctx.arm_actions.append(o.score_action(score.points, score.reason))
-            ctx.cards_given -= 1
         o.run_arm_actions()
         o.status(message="")
         return Status.SUCCESS
@@ -623,14 +628,24 @@ class Battles(Step):
                 return Status.RUNNING
             dice = ctx.dice[0]
             result = bot.resolve_battle(
-                state, battle, dice.rolls, vagabond_swords=dice.vagabond_swords
+                state,
+                battle,
+                dice.rolls,
+                vagabond_swords=dice.vagabond_swords,
+                armorers=dice.armorers,
+                sappers=dice.sappers,
             )
             ctx.arm_actions.append(o.losses_action(battle, result))
+            score = bot.battle_score(result, **o.game["battle"])  # ПО за ворожі будівлі й жетони
+            if score.points:
+                ctx.arm_actions.append(o.score_action(score.points, score.reason))
             ctx.dice.pop(0)
             ctx.rolled = None
             log.info(f"battle in clearing {battle.clearing}: {result}")
             hits = result.defender_hits
             message = f"{battle.defender.value}: remove {hits} in clearing {battle.clearing}"
+            if result.defender_buildings_lost:
+                message += f" ({result.defender_buildings_lost} of them buildings or tokens)"
             if result.keep_lost:
                 message += "; remove the Keep"  # тимчасово: AUT-8
             ctx.removals.append(message)

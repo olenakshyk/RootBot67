@@ -19,7 +19,7 @@ const NODES = {
   WaitLossesRemoved: "waiting for the battle losses",
   Evening: "Evening",
   FinishTurn: "finishing the turn",
-  ScoreCardGiven: "moving the score token",
+  ScoreBetweenTurns: "moving the score token",
 };
 
 const STEPS = {
@@ -211,19 +211,35 @@ export function GameOver({ state, sender }) {
 
 // --- інші сигнали ---
 
-export function OtherSignals({ sender, onEndGame, disabled }) {
+// ПО між ходами (POST /signals/bonus-score): за що — з бота (meta.bonus_reasons), тут лише підписи.
+// Скільки ПО, рахує бот (game.bonus_points) і пише сам; тут чисел немає.
+const BONUS_LOOK = {
+  card_given: { label: "Card given to bot", note: "Card given: the bot scores for it." },
+  brutal_tactics: { label: "Brutal Tactics", note: "Brutal Tactics: the bot scores for it." },
+  stand_and_deliver: {
+    label: "Stand and Deliver!",
+    note: "Stand and Deliver!: take the top card of the deck, the bot scores for it.",
+  },
+};
+const bonusLook = (reason) => BONUS_LOOK[reason] ?? { label: reason, note: "Sent to the bot." };
+
+export function OtherSignals({ meta, sender, onEndGame, disabled }) {
+  const reasons = meta?.bonus_reasons ?? [];
   return html`
     <section class="others" aria-labelledby="others-title">
       <h2 id="others-title">Other signals</h2>
       <div class="others-row">
-        <button
-          type="button"
-          class="slab quiet torn wide"
-          aria-disabled=${String(disabled)}
-          onClick=${() => !disabled && sender.send("card-given", null, "Card given: the bot scores for it.")}
-        >
-          Card given to bot
-        </button>
+        ${reasons.map(
+          (reason, i) => html`<button
+            key=${reason}
+            type="button"
+            class=${i === 0 ? "slab quiet torn wide" : "slab quiet torn"}
+            aria-disabled=${String(disabled)}
+            onClick=${() => !disabled && sender.send("bonus-score", { reason }, bonusLook(reason).note)}
+          >
+            ${bonusLook(reason).label}
+          </button>`,
+        )}
         <button
           type="button"
           class="slab quiet danger torn"

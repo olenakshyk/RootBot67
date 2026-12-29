@@ -26,7 +26,7 @@ import time
 from rootbot.app.operator_api import start_operator_api
 from rootbot.app.operator_ui import (
     BattleInfo,
-    CardGiven,
+    BonusScore,
     DiceRolled,
     EndGame,
     NewGame,
@@ -156,8 +156,8 @@ def main() -> None:
                 idle()
             elif isinstance(signal, EndGame):
                 game_over(None)
-            elif isinstance(signal, CardGiven):
-                scores[Faction.MARQUISE_BOT] += 1
+            elif isinstance(signal, BonusScore):
+                scores[Faction.MARQUISE_BOT] += cfg["game"]["bonus_points"][signal.reason.value]
                 status()
             elif isinstance(signal, YourTurn) and now.stuck_on:
                 status(waiting_for=None, error=None, stuck_on=None)  # людина допомогла
@@ -196,6 +196,10 @@ def main() -> None:
                 )
             elif isinstance(signal, DiceRolled):
                 hits = max(signal.rolls)
+                if signal.armorers:
+                    hits = 0  # як у resolve_battle: Armorers скасовує влучання від кубика
+                if signal.armorers or signal.sappers:
+                    print(f"  armorers: {signal.armorers}, sappers: {signal.sappers}")
                 if signal.vagabond_swords is not None:
                     print(f"  vagabond swords: {signal.vagabond_swords}")
                 step("daylight: battle", battle=None)
