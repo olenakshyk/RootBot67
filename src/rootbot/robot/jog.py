@@ -24,6 +24,7 @@ from pathlib import Path
 
 import yaml
 
+from rootbot.common.types import Pose
 from rootbot.robot.arm import Arm, BelowFloorError
 from rootbot.robot.gripper import Gripper, GripperStepTooSmall
 
@@ -152,12 +153,12 @@ class JogSession:
 
     def safe_height(self) -> dict:
         """Прямо вгору до безпечної висоти; x, y ті самі."""
-        x, y = self.arm.tcp_pose()[:2]
+        x, y = self.tcp()[:2]
         return self.run(self.go_above, x, y)
 
     def state(self) -> dict:
         return {
-            "pose": [round(v, 1) for v in self.arm.tcp_pose()],
+            "pose": [round(v, 1) for v in self.tcp()],
             "floor": self.arm.floor_z_mm,
             "safe_mm": self.safe_mm,
             "steps_mm": [mm for mm, _ in self.steps],
@@ -178,15 +179,19 @@ class JogSession:
         if self.freedrive:
             raise JogRefused("the arm is free (moved by hand): tap Lock first")
 
+    def tcp(self) -> list[float]:
+        """Поза TCP зараз: x, y, z (мм), roll, pitch, yaw (градуси), система основи."""
+        return [float(v) for v in self.arm.tcp_pose().to_xyz_rpy()]
+
     def status(self) -> str:
-        pose = self.arm.tcp_pose()
+        pose = self.tcp()
         return f"pose {fmt(pose)}  step {self.step_mm:g} mm / {self.step_deg:g} deg"
 
     def move(self, key: str) -> str:
         """Один крок кнопкою руху (MOVES) на поточний крок (set_step)."""
         index, sign = MOVES[key]
         step = self.step_deg if index >= 3 else self.step_mm
-        target = self.arm.tcp_pose()
+        target = self.tcp()
         target[index] += sign * step
         return self.move_to(target)
 
@@ -197,14 +202,14 @@ class JogSession:
         self.step_mm, self.step_deg = self.steps[index]
 
     def move_to(self, target: list[float]) -> str:
-        self.arm.move_pose(target, self.speed_mm_s)
+        self.arm.move_pose(Pose.from_xyz_rpy(*target), self.speed_mm_s)
         return self.status()
 
     def go_above(self, x: float, y: float) -> str:
         """Над точкою x, y на безпечній висоті: спершу вгору (якщо нижче), далі лише по x, y.
         Безпечна висота - підлога + safe_mm (без підлоги - поточна висота, лише не нижче).
         Орієнтація інструмента та сама."""
-        pose = self.arm.tcp_pose()
+        pose = self.tcp()
         floor = self.arm.floor_z_mm
         safe_z = max(pose[2], floor + self.safe_mm) if floor is not None else pose[2]
         if safe_z > pose[2]:
@@ -214,7 +219,7 @@ class JogSession:
         return self.move_to([x, y, safe_z, *pose[3:]])
 
     def tool_down_target(self) -> list[float]:
-        x, y, z, _, _, yaw = self.arm.tcp_pose()
+        x, y, z, _, _, yaw = self.tcp()
         return [x, y, z, 180.0, 0.0, yaw]
 
     def gripper_to(self, value: float) -> str:
@@ -232,7 +237,7 @@ class JogSession:
     def save_point(self, name: str) -> str:
         points = self.load_points()
         points[name] = {
-            "tcp_pose": [round(v, 2) for v in self.arm.tcp_pose()],
+            "tcp_pose": [round(v, 2) for v in self.tcp()],
             "joints": [round(v, 2) for v in self.arm.joints()],
             "gripper": round(self.gripper.get_position(), 3),
             "saved": datetime.now().isoformat(timespec="seconds"),

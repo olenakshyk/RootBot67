@@ -1,4 +1,5 @@
-"""Scanner: вибір оглядових поз за запитом детектора, рух перед кадром, кадри в debug."""
+"""Scanner: вибір оглядових поз за запитом детектора, рух до пози відносно дошки, кадр з позою
+фланця, кадри в debug."""
 
 import numpy as np
 import pytest
@@ -6,45 +7,54 @@ import yaml
 
 from rootbot.common.errors import FatalError
 from rootbot.common.types import BoardPoint, ClearingId, Pose
-from rootbot.robot.arm import ArmError
+from rootbot.robot.arm import UnreachableError
 from rootbot.robot.scan import Scanner, create_scanner
-from rootbot.robot.scan_poses import ScanPose
+from rootbot.robot.scan_poses import ScanPose, ScanPoseLibrary
 from rootbot.vision.board_mask import BoardMask
 from rootbot.vision.observation import RecheckReason, RecheckRequest
+
+TCP_IN_ARM = Pose.from_xyz_rpy(0, 0, 172, 0, 0, 0)  # схват на 172 мм від фланця
+
+
+class FakeArm:
+    """Пам'ятає, куди їздив фланець (система основи); x >= unreachable_x — IK без розв'язку."""
+
+    def __init__(self, unreachable_x=float("inf")):
+        self.moves = []  # пози фланця, у які рука приїхала
+        self.speeds = []
+        self.unreachable_x = unreachable_x
+        self.flange = Pose.from_xyz_rpy(0, 0, 500, 180, 0, 0)  # де стоїть до першого руху
+
+    def tcp_in_arm(self):
+        return TCP_IN_ARM
+
+    def move_pose(self, pose, speed_mm_s=None):
+        flange = pose @ TCP_IN_ARM.inverse()
+        if flange.translation[0] >= self.unreachable_x:
+            raise UnreachableError("no IK")
+        self.flange = flange
+        self.moves.append(flange)
+        self.speeds.append(speed_mm_s)
+
+    def flange_pose(self):
+        return self.flange
 
 
 class FakeCamera:
     def __init__(self, arm=None):
         self.arm = arm
-        self.shots = []  # кути руки на момент кожного кадру
+        self.shots = []  # поза фланця на момент кожного кадру
 
     def capture(self):
-        self.shots.append(self.arm.moves[-1] if self.arm and self.arm.moves else None)
+        self.shots.append(self.arm.flange if self.arm else None)
         return np.full((20, 30, 3), 128, dtype=np.uint8)
 
 
-class FakeArm:
-    def __init__(self, joints=None):
-        self.moves = []
-        self.start = joints or [0.0] * 7  # де рука стоїть до першого руху
-
-    def home(self):
-        pass
-
-    def joints(self):
-        return self.moves[-1] if self.moves else self.start
-
-    def move_joints(self, joints, speed_deg_s=None):
-        self.moves.append(joints)
-
-    def flange_pose(self):
-        return Pose.from_xyz_rpy(300.0, 0.0, 400.0, 180.0, 0.0, float(self.joints()[0]))
-
-
 def pose(name, n, x0, x1, clearings):
-    """Поза з кутами [n]*7, що бачить смугу дошки x0..x1 мм на всю висоту."""
+    """Поза з фланцем на x = 100·n мм над дошкою, що бачить смугу дошки x0..x1 мм на всю висоту."""
     sees = [BoardPoint(x0, 0), BoardPoint(x1, 0), BoardPoint(x1, 100), BoardPoint(x0, 100)]
-    return ScanPose(name, [float(n)] * 7, sees, frozenset(ClearingId(c) for c in clearings))
+    arm_in_board = Pose.from_xyz_rpy(100 * n, 50, -600, 180, 0, 0)
+    return ScanPose(name, arm_in_board, sees, frozenset(ClearingId(c) for c in clearings))
 
 
 # дошка 100 x 100 мм: start бачить ліву частину, right — праву, edge — лише край
@@ -62,24 +72,24 @@ def strip(x0, x1):
     return mask
 
 
-def scanner(poses=POSES, arm=None, **kwargs):
+def scanner(poses=POSES, arm=None, board_in_base=None, **kwargs):
     arm = arm or FakeArm()
-    scanner = Scanner(arm, FakeCamera(arm), poses, direct_step_deg=20, max_step_deg=60, **kwargs)
-    return scanner, arm
+    library = ScanPoseLibrary(poses, board_in_base)
+    return Scanner(arm, FakeCamera(arm), library, **kwargs), arm
 
 
-def names(arm):
-    return [POSES[int(joints[0])].name for joints in arm.moves]
+def names(arm, board_in_base=None):
+    """Назви поз, у які їздила рука (за позою фланця відносно дошки)."""
+    to_board = (board_in_base or Pose.identity()).inverse()
+    return [POSES[round((to_board @ m).translation[0] / 100)].name for m in arm.moves]
 
 
-def test_board_scan_is_one_frame_from_the_start_pose():
+def test_board_scan_is_one_frame_from_the_start_pose_with_the_flange_pose():
     s, arm = scanner()
-    frames = s.scan()
-    assert len(frames) == 1
+    [frame] = s.scan()
     assert names(arm) == ["start"]
-    assert s.camera.shots == [POSES[0].joints]  # кадр після руху, а не до
-    # поза руки в мить знімка: з неї Detector рахує позу дошки
-    assert frames[0].arm_in_base.to_xyz_rpy()[:3] == pytest.approx((300, 0, 400))
+    assert s.camera.shots == [arm.moves[0]]  # кадр після руху, а не до
+    assert frame.arm_in_base is arm.moves[0]  # поза фланця, а не TCP
 
 
 def test_not_visible_greedily_covers_the_uncovered_part():
@@ -140,29 +150,53 @@ def test_no_pose_sees_the_clearing_no_move_no_frames():
     assert arm.moves == []
 
 
+def test_unreachable_pose_is_skipped_and_not_tried_again():
+    s, arm = scanner(arm=FakeArm(unreachable_x=50))  # right і edge недосяжні
+    frames = s.scan(RecheckRequest([ClearingId(3)], [RecheckReason.NOT_VISIBLE], strip(60, 100)))
+    assert frames == [] and arm.moves == []
+    assert s.scan(RecheckRequest([ClearingId(3)], [RecheckReason.DISAGREE])) == []
+
+
 def test_without_pose_library_one_frame_from_where_the_arm_stands():
     s, arm = scanner(poses=[])
-    assert len(s.scan()) == 1
+    [frame] = s.scan()
+    assert frame.arm_in_base is arm.flange
     assert len(s.scan(RecheckRequest([ClearingId(5)], [RecheckReason.DISAGREE]))) == 1
     assert arm.moves == []
 
 
-def test_far_poses_are_reached_through_the_start_pose():
-    start, left, far = POSES[0], pose("left", 10, 0, 30, {4}), pose("far", 40, 50, 100, {3})
-    s, arm = scanner([start, left, far])
-    s.scan(RecheckRequest([ClearingId(3)], [RecheckReason.AFTER_BATTLES]))
-    assert arm.moves == [start.joints, far.joints]  # уже в start (рух на місці), далі 40 градусів
-    s.scan(RecheckRequest([ClearingId(4)], [RecheckReason.DISAGREE]))
-    assert arm.moves[2:] == [start.joints, left.joints]  # far -> left 30 градусів: через start
+def test_poses_follow_the_moved_board():
+    recorded = Pose.from_xyz_rpy(300, -50, 0, 180, 0, 0)  # де була дошка, коли писали бібліотеку
+    moved = Pose.from_xyz_rpy(340, -20, 2, 180, 0, 15)  # дошку зсунули й повернули на 15°
+    s, arm = scanner(board_in_base=recorded)
     s.scan()
-    assert arm.moves[4:] == [start.joints]  # left -> start 10 градусів: напряму
+    s.set_board_pose(moved)
+    s.scan(RecheckRequest([ClearingId(3)], [RecheckReason.AFTER_BATTLES]))
+    assert names(arm, recorded)[:1] == ["start"]
+    assert names(arm, moved)[1:] == ["right"]
+    right_in_board = moved.inverse() @ arm.moves[1]
+    assert right_in_board.matrix == pytest.approx(POSES[1].arm_in_board.matrix)
 
 
-def test_arm_far_from_the_start_pose_does_not_move():
-    s, arm = scanner(arm=FakeArm([100.0] * 7))
-    with pytest.raises(ArmError, match="start pose"):
-        s.scan()
-    assert arm.moves == []
+def test_unknown_board_pose_keeps_the_last_one():
+    moved = Pose.from_xyz_rpy(340, -20, 2, 180, 0, 15)
+    s, _ = scanner(board_in_base=Pose.identity())
+    s.set_board_pose(moved)
+    s.set_board_pose(None)
+    assert s.board_in_base is moved
+
+
+def test_library_without_board_pose_does_not_follow_the_board():
+    s, arm = scanner(board_in_base=None)
+    s.set_board_pose(Pose.from_xyz_rpy(340, -20, 2, 180, 0, 15))
+    s.scan()
+    assert names(arm) == ["start"]  # пози лишились у системі основи
+
+
+def test_speed_is_passed_to_the_arm():
+    s, arm = scanner()
+    s.shoot(POSES[1], speed_mm_s=20)
+    assert arm.speeds == [20]
 
 
 def test_frames_are_saved_in_debug(tmp_path):
@@ -180,6 +214,7 @@ def test_frames_are_saved_in_debug(tmp_path):
     meta = yaml.safe_load((tmp_path / "scan_002.yaml").read_text())
     assert (meta["reasons"], meta["clearings"], meta["frames"]) == (["after battles"], [1, 3], 2)
     assert meta["poses"] == ["start", "right"]
+    assert meta["arm_in_base"][1] == pytest.approx([100, 50, -600, 180, 0, 0], abs=1e-6)
 
 
 def test_nothing_is_saved_without_frames_dir(tmp_path):
@@ -187,30 +222,33 @@ def test_nothing_is_saved_without_frames_dir(tmp_path):
     assert list(tmp_path.iterdir()) == []
 
 
-CAMERA = {"settle_s": 0.0, "direct_step_deg": 20, "max_joint_step_deg": 60}
+CAMERA = {"settle_s": 0.0}
 
 
 def test_create_scanner_reads_the_pose_library(tmp_path):
     path = tmp_path / "scan_poses.yaml"
     library = {
+        "board_in_base": [300, -220, 0, 180, 0, 0],
         "poses": [
             {
                 "name": "start",
-                "joints": [0, 10.1, 0, 129.9, 0, 120, 90],
+                "arm_in_board": [140, 215, -683.2, 0.2, 2.1, 89.7],
                 "inliers": 947,
                 "clearings": [3, 4],
                 "sees": [[-157.8, 14.2], [715.7, 11.7], [753.0, 447.9], [-193.9, 450.6]],
             }
-        ]
+        ],
     }
     path.write_text(yaml.safe_dump(library))
     cfg = {"camera": {"scan_poses_file": str(path), **CAMERA}}
     s = create_scanner(cfg, FakeArm(), FakeCamera())
     [start] = s.poses
     assert start.name == "start"
-    assert start.joints[3] == 129.9
+    assert start.arm_in_board.translation[2] == pytest.approx(-683.2)
     assert start.clearings == {3, 4}
     assert start.sees[2] == BoardPoint(753.0, 447.9)
+    assert s.follows_board
+    assert s.board_in_base.translation == pytest.approx([300, -220, 0])
 
 
 def test_create_scanner_without_library_file(tmp_path):
@@ -221,7 +259,9 @@ def test_create_scanner_without_library_file(tmp_path):
 def test_broken_pose_library_is_fatal(tmp_path):
     path = tmp_path / "scan_poses.yaml"
     path.write_text(
-        yaml.safe_dump({"poses": [{"name": "a", "joints": [0] * 6, "sees": [], "clearings": []}]})
+        yaml.safe_dump(
+            {"poses": [{"name": "a", "arm_in_board": [0] * 5, "sees": [], "clearings": []}]}
+        )
     )
-    with pytest.raises(FatalError, match="7 joint angles"):
+    with pytest.raises(FatalError, match="arm_in_board"):
         create_scanner({"camera": {"scan_poses_file": str(path), **CAMERA}}, FakeArm(), None)

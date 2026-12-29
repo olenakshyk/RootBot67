@@ -39,11 +39,11 @@ class RecordingArm(MockArm):
     def __init__(self, floor_z_mm=None) -> None:
         super().__init__(floor_z_mm=floor_z_mm)
         self.moves: list[tuple[list[float], float | None]] = []
-        self._pose = [400.0, 0.0, 300.0, 180.0, 0.0, 90.0]
+        self._pose = Pose.from_xyz_rpy(400, 0, 300, 180, 0, 90)
 
     def move_pose(self, pose, speed_mm_s=None) -> None:
         super().move_pose(pose, speed_mm_s)
-        self.moves.append(([round(v, 6) for v in pose], speed_mm_s))
+        self.moves.append(([round(v, 6) for v in pose.to_xyz_rpy()], speed_mm_s))
 
 
 class HoldingGripper(MockGripper):
@@ -78,7 +78,7 @@ def test_points_go_through_the_board_pose_with_heights_above_the_board():
 
 def test_arm_below_safe_height_goes_straight_up_first():
     arm = RecordingArm()
-    arm._pose = [300.0, 50.0, 150.0, 180.0, 0.0, 90.0]
+    arm._pose = Pose.from_xyz_rpy(300, 50, 150, 180, 0, 90)
     m = manipulator(arm=arm)
     m.move(TASK, BOARD_IN_BASE)
     assert [pose[:3] for pose, _ in arm.moves[:2]] == [[300, 50, 190], [410, -220, 190]]

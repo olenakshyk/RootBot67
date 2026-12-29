@@ -154,24 +154,27 @@ class ArmManipulator:
     def _down_to(self, point: BoardPoint, height_mm: float, board_in_base: Pose) -> None:
         """Угору (якщо нижче безпечної висоти) -> над точкою -> до approach -> повільно
         до height_mm."""
-        here = self.arm.tcp_pose()
+        here = self.arm.tcp_pose().to_xyz_rpy()
         safe = self._pose(point, self.s.safe_mm, board_in_base)
         if here[2] < safe[2]:
-            self.arm.move_pose([here[0], here[1], safe[2], *here[3:]])
-        self.arm.move_pose(safe)
-        self.arm.move_pose(self._pose(point, self.s.approach_mm, board_in_base))
+            self._move([here[0], here[1], safe[2], *here[3:]])
+        self._move(safe)
+        self._move(self._pose(point, self.s.approach_mm, board_in_base))
         target = self._pose(point, height_mm, board_in_base)
-        self.arm.move_pose(target, self.s.descend_speed_mm_s)
+        self._move(target, self.s.descend_speed_mm_s)
 
     def _up(self, point: BoardPoint, board_in_base: Pose) -> None:
-        self.arm.move_pose(
-            self._pose(point, self.s.safe_mm, board_in_base), self.s.descend_speed_mm_s
-        )
+        self._move(self._pose(point, self.s.safe_mm, board_in_base), self.s.descend_speed_mm_s)
+
+    def _move(self, pose: list[float], speed_mm_s: float | None = None) -> None:
+        """Лінійний рух TCP у позу x, y, z, roll, pitch, yaw (мм, градуси)."""
+        self.arm.move_pose(Pose.from_xyz_rpy(*pose), speed_mm_s)
 
     def _pose(self, point: BoardPoint, height_mm: float, board_in_base: Pose) -> list[float]:
         """Поза TCP, коли кінчики пальців на height_mm над точкою дошки."""
         x, y, z = board_point_to_pos_in_base(point, board_in_base, height_mm)
-        return [x, y, z + self.s.tool_length_mm, *TOOL_DOWN, self.arm.tcp_pose()[5]]
+        yaw = self.arm.tcp_pose().to_xyz_rpy()[5]
+        return [x, y, z + self.s.tool_length_mm, *TOOL_DOWN, yaw]
 
 
 def create_manipulator(cfg: dict, arm: Arm, gripper: Gripper) -> Manipulator:

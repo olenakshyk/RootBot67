@@ -1,16 +1,13 @@
+# Converted from the 19.11 library (joints + TCP): arm_in_board = the recorded TCP pose, i.e.
+# the TCP offset is assumed to have been zero then. board_in_base: null - the board pose was
+# unknown (no camera calibration), so the poses are in the robot base frame and do not follow
+# a moved board. Run scripts/explore_scan_poses.py again after the camera calibration.
 source: scripts/explore_scan_poses.py
 time: '2026-11-19 16:22:14'
+board_in_base: null
 poses:
 - name: start
-  joints:
-  - 0.0
-  - 10.1
-  - 0.0
-  - 129.9
-  - 0.0
-  - 120.0
-  - 90.0
-  tcp:
+  arm_in_board:
   - 440.0
   - -4.8
   - 683.2
@@ -40,15 +37,7 @@ poses:
   - - -193.9
     - 450.6
 - name: tilt_roll+12
-  joints:
-  - -0.05
-  - 1.38
-  - -0.08
-  - 114.75
-  - -0.13
-  - 101.56
-  - 89.65
-  tcp:
+  arm_in_board:
   - 440.0
   - -4.8
   - 683.2
@@ -76,15 +65,7 @@ poses:
   - - -167.7
     - 325.8
 - name: shift_x+0_y-80
-  joints:
-  - -7.78
-  - 12.45
-  - -3.54
-  - 133.06
-  - 0.93
-  - 120.46
-  - 79.19
-  tcp:
+  arm_in_board:
   - 440.0
   - -84.8
   - 683.2
@@ -114,15 +95,7 @@ poses:
   - - -116.9
     - 445.3
 - name: shift_x+0_y+80
-  joints:
-  - 7.88
-  - 12.48
-  - 3.47
-  - 133.45
-  - -0.76
-  - 121.55
-  - 100.83
-  tcp:
+  arm_in_board:
   - 440.0
   - 75.2
   - 683.2
@@ -152,15 +125,7 @@ poses:
   - - -273.9
     - 457.5
 - name: tilt_pitch-12
-  joints:
-  - 4.55
-  - 9.29
-  - -1.01
-  - 128.09
-  - -13.58
-  - 118.72
-  - 86.99
-  tcp:
+  arm_in_board:
   - 440.0
   - -4.8
   - 683.2
@@ -190,15 +155,7 @@ poses:
   - - -4.0
     - 413.4
 - name: shift_x-80_y-80
-  joints:
-  - -7.58
-  - -6.96
-  - -4.34
-  - 108.8
-  - -0.76
-  - 115.51
-  - 78.05
-  tcp:
+  arm_in_board:
   - 360.0
   - -84.8
   - 683.2
@@ -227,15 +184,7 @@ poses:
   - - -117.6
     - 508.7
 - name: shift_x-80_y+0
-  joints:
-  - -3.05
-  - -8.72
-  - 2.35
-  - 107.06
-  - 0.21
-  - 115.97
-  - 89.67
-  tcp:
+  arm_in_board:
   - 360.0
   - -4.8
   - 683.2

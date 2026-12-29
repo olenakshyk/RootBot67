@@ -7,9 +7,18 @@ import sys
 import pytest
 
 from rootbot.common.errors import FatalError, TemporaryError
+from rootbot.common.types import Pose
 from rootbot.config import load_config
 from rootbot.robot import arm as arm_module
-from rootbot.robot.arm import ArmError, BelowFloorError, MockArm, XArm, create_arm
+from rootbot.robot.arm import (
+    ArmError,
+    BelowFloorError,
+    MockArm,
+    UnreachableError,
+    XArm,
+    create_arm,
+)
+from rootbot.robot.ik import ControllerIK
 
 START = [20.0, 10.0, -30.0, 130.0, 30.0, 120.0, 90.0]
 
@@ -20,8 +29,8 @@ class FakeAPI:
         self.fail = set(fail)  # назви команд, що повертають ненульовий код
         self.calls = []
         self.angles = list(START)
-        self.pose = [431.2, 23.3, 201.9, -176.1, 18.2, -83.2]
-        self.tcp_offset = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        self.position = [431.2, 23.3, 201.9, -176.1, 18.2, -83.2]  # TCP
+        self.tcp_offset = [0.0, 0.0, 172.0, 0.0, 0.0, 0.0]
         self.connected = True
         self.disconnected = False
         self.state = 2  # як у справжнього SDK: значення з потоку звітів
@@ -74,13 +83,13 @@ class FakeAPI:
         return 0
 
     def get_position(self, is_radian):
-        return self._code("get_position"), list(self.pose)
+        return self._code("get_position"), list(self.position)
 
-    def set_position(self, x, y, z, roll, pitch, yaw, speed, mvacc, wait, is_radian):
+    def set_position(self, x, y, z, roll, pitch, yaw, speed, mvacc, wait, is_radian, timeout=None):
         self.calls.append(("set_position", [x, y, z, roll, pitch, yaw], speed, wait))
         if "set_position" in self.fail:
             return 1
-        self.pose = [x, y, z, roll, pitch, yaw]
+        self.position = [x, y, z, roll, pitch, yaw]
         return 0
 
     def get_inverse_kinematics(self, pose, input_is_radian, return_is_radian):
@@ -114,7 +123,15 @@ def fast_wait(monkeypatch):
 def xarm(api, **kw):
     lift = dict(lift_mm=50, lift_speed_mm_s=30, lift_acc_mm_s2=500, max_z_mm=400)
     kw = lift | {"move_timeout_s": 60} | kw
-    return XArm(api, speed_deg_s=20, acc_deg_s2=200, home_speed_deg_s=10, **kw)
+    return XArm(
+        api,
+        speed_deg_s=20,
+        acc_deg_s2=200,
+        speed_mm_s=50,
+        acc_mm_s2=500,
+        home_speed_deg_s=10,
+        **kw,
+    )
 
 
 def motions(api):
@@ -146,6 +163,20 @@ def test_controller_settings_at_start_before_motion():
         ("set_mode", 0),
         ("set_state", 0),
     ]
+
+
+def test_walls_with_zero_tcp_offset_warn(caplog):
+    walls = {"x": [0, 1], "y": [0, 1], "z": [0, 1]}
+    api = FakeAPI()
+    api.tcp_offset = [0, 0, 0, 0, 0, 0]  # TCP offset з xArm Studio, robot.tcp_offset: null
+    with caplog.at_level("WARNING"):
+        xarm(api, walls_mm=walls)
+    assert "TCP offset is zero" in caplog.text
+
+    caplog.clear()
+    with caplog.at_level("WARNING"):
+        xarm(FakeAPI(), tcp_offset=[0, 0, 172, 0, 0, 0], walls_mm=walls)
+    assert "TCP offset is zero" not in caplog.text
 
 
 def test_failed_controller_setting_is_error():
@@ -253,30 +284,22 @@ def test_lift_waits_in_own_loop_too():
     assert api.polls == 3
 
 
-def test_move_pose_is_linear_and_waits():
+def test_move_pose_waits_in_own_loop_too():
     api = MovingAPI([1, 2])
-    arm = xarm(api, linear_speed_mm_s=40)
-    pose = [400.0, 0.0, 150.0, 180.0, 0.0, 0.0]
-    arm.move_pose(pose)
-    arm.move_pose(pose, speed_mm_s=10)
-    moves = [c for c in api.calls if c[0] == "set_position"]
-    assert moves == [("set_position", pose, 40, False), ("set_position", pose, 10, False)]
-    assert arm.tcp_pose() == pose
-
-
-def test_mock_arm_remembers_pose():
-    arm = MockArm()
-    arm.move_pose([1, 2, 3, 4, 5, 6])
-    assert arm.tcp_pose() == [1, 2, 3, 4, 5, 6]
+    arm = xarm(api)
+    arm.move_pose(Pose.from_xyz_rpy(400, 0, 150, 180, 0, 0))
+    arm.move_pose(Pose.from_xyz_rpy(400, 0, 150, 180, 0, 0), speed_mm_s=10)
+    assert [(c[2], c[3]) for c in api.calls if c[0] == "set_position"] == [(50, False), (10, False)]
+    assert api.polls >= 2
 
 
 def test_move_pose_below_floor_is_refused_before_moving():
     api = FakeAPI()
     arm = xarm(api, floor_z_mm=25.0)
     with pytest.raises(BelowFloorError, match="z 24.9 mm is below the floor 25.0"):
-        arm.move_pose([400.0, 0.0, 24.9, 180.0, 0.0, 0.0])
+        arm.move_pose(Pose.from_xyz_rpy(400, 0, 24.9, 180, 0, 0))
     assert not any(c[0] == "set_position" for c in api.calls)
-    arm.move_pose([400.0, 0.0, 25.0, 180.0, 0.0, 0.0])  # ровно на підлозі можна
+    arm.move_pose(Pose.from_xyz_rpy(400, 0, 25, 180, 0, 0))  # ровно на підлозі можна
 
 
 def test_move_joints_ending_below_floor_is_refused_before_moving():
@@ -292,9 +315,9 @@ def test_move_joints_ending_below_floor_is_refused_before_moving():
 @pytest.mark.parametrize("lift_mm", [10, 50])  # ціль ще нижче підлоги 25 і вже вище
 def test_lift_is_never_refused_by_floor(lift_mm):
     api = FakeAPI()
-    api.pose[2] = 10.0  # вже нижче підлоги (після freedrive): лише вгору
+    api.position[2] = 10.0  # вже нижче підлоги (після freedrive): лише вгору
     xarm(api, floor_z_mm=25.0, lift_mm=lift_mm).lift()
-    assert api.pose[2] == 10.0 + lift_mm
+    assert api.position[2] == pytest.approx(10.0 + lift_mm)
 
 
 @pytest.mark.parametrize(
@@ -311,19 +334,20 @@ def test_lift_is_never_refused_by_floor(lift_mm):
 )
 def test_below_the_floor_only_straight_up_is_allowed(pose, allowed):
     arm = MockArm()
-    arm.move_pose([400, 0, 10, 180, 0, 90])
+    arm.move_pose(Pose.from_xyz_rpy(400, 0, 10, 180, 0, 90))
     arm.floor_z_mm = 25.0
+    target = Pose.from_xyz_rpy(*pose)
     if allowed:
-        arm.move_pose(pose)
-        assert arm.tcp_pose() == pose
+        arm.move_pose(target)
+        assert arm.tcp_pose() is target
     else:
         with pytest.raises(BelowFloorError):
-            arm.move_pose(pose)
+            arm.move_pose(target)
 
 
 def test_mock_arm_has_the_floor_too():
     with pytest.raises(BelowFloorError):
-        MockArm(floor_z_mm=25.0).move_pose([300, 0, 20, 180, 0, 0])
+        MockArm(floor_z_mm=25.0).move_pose(Pose.from_xyz_rpy(300, 0, 20, 180, 0, 0))
 
 
 def test_create_arm_passes_floor(monkeypatch, no_real_arm):
@@ -381,19 +405,19 @@ def test_home_without_taught_pose_still_lifts():
 def test_lift_goes_straight_up_keeping_x_y_and_orientation():
     api = FakeAPI()
     xarm(api).lift()
-    assert api.pose == [431.2, 23.3, 251.9, -176.1, 18.2, -83.2]
+    assert api.position == [431.2, 23.3, 251.9, -176.1, 18.2, -83.2]
 
 
 def test_lift_is_capped_at_workspace_top():
     api = FakeAPI()
-    api.pose[2] = 380.0
+    api.position[2] = 380.0
     xarm(api).lift()
-    assert api.pose[2] == 400
+    assert api.position[2] == 400
 
 
 def test_no_lift_at_workspace_top():
     api = FakeAPI()
-    api.pose[2] = 400.0
+    api.position[2] = 400.0
     arm = xarm(api)
     api.calls.clear()
     arm.lift()
@@ -438,29 +462,49 @@ def test_freedrive_on_and_off():
     assert api.calls == [("set_mode", 2), ("set_state", 0), ("set_mode", 0), ("set_state", 0)]
 
 
-def test_tcp_pose_and_ik():
+def test_tcp_pose():
     arm = xarm(FakeAPI())
-    assert arm.tcp_pose() == [431.2, 23.3, 201.9, -176.1, 18.2, -83.2]
-    assert arm.inverse_kinematics([10.0] * 6) == [1.0] * 6 + [0.0]  # 7 кутів
+    assert arm.tcp_pose().to_xyz_rpy() == pytest.approx([431.2, 23.3, 201.9, -176.1, 18.2, -83.2])
 
 
-def test_flange_pose_removes_the_tcp_offset():
+def test_flange_is_tcp_without_the_tcp_offset():
     api = FakeAPI()
-    api.pose = [400.0, 0.0, 300.0, 180.0, 0.0, 0.0]  # інструмент униз
-    api.tcp_offset = [0.0, 0.0, 120.0, 0.0, 0.0, 0.0]  # кінчик схвату на 120 мм від фланця
-    flange = xarm(api).flange_pose().to_xyz_rpy()
-    assert flange[:3] == pytest.approx((400, 0, 420))  # фланець вище кінчика
-    api.tcp_offset = [0.0] * 6
-    assert xarm(api).flange_pose().to_xyz_rpy()[:3] == pytest.approx((400, 0, 300))
+    api.position = [400.0, 0.0, 300.0, 180.0, 0.0, 0.0]  # TCP дивиться вниз
+    arm = xarm(api)
+    assert arm.tcp_in_arm().to_xyz_rpy() == pytest.approx([0, 0, 172, 0, 0, 0])
+    assert arm.flange_pose().to_xyz_rpy() == pytest.approx([400, 0, 472, 180, 0, 0])  # вище на 172
 
 
-def test_mock_flange_pose_is_its_pose():
-    assert MockArm().flange_pose().to_xyz_rpy()[:3] == pytest.approx(MockArm().tcp_pose()[:3])
+def test_controller_ik_solves_or_says_unreachable():
+    pose = Pose.from_xyz_rpy(10, 10, 10, 10, 10, 10)
+    assert ControllerIK(FakeAPI()).solve(pose) == pytest.approx([1.0] * 6 + [0.0])  # 7 кутів
+    assert ControllerIK(FakeAPI(fail={"get_inverse_kinematics"})).solve(pose) is None
 
 
-def test_no_ik_is_error():
-    with pytest.raises(ArmError, match="get_inverse_kinematics failed"):
-        xarm(FakeAPI(fail={"get_inverse_kinematics"})).inverse_kinematics([0.0] * 6)
+def test_move_pose_is_linear_and_waits():
+    api = FakeAPI()
+    arm = xarm(api)
+    arm.move_pose(Pose.from_xyz_rpy(400, 10, 650, 180, 0, 0))
+    arm.move_pose(Pose.from_xyz_rpy(410, 10, 650, 180, 0, 0), speed_mm_s=20)
+    assert [(c[2], c[3]) for c in api.calls if c[0] == "set_position"] == [(50, False), (20, False)]
+    assert arm.tcp_pose().to_xyz_rpy() == pytest.approx([410, 10, 650, 180, 0, 0])
+
+
+class NoIK:
+    def solve(self, pose):
+        return None
+
+
+def test_unreachable_pose_is_refused_before_moving():
+    api = FakeAPI()
+    with pytest.raises(UnreachableError, match="did not move"):
+        xarm(api, ik=NoIK()).move_pose(Pose.from_xyz_rpy(2000, 0, 0, 0, 0, 0))
+    assert not any(c[0] == "set_position" for c in api.calls)
+
+
+def test_failed_linear_move_is_error():
+    with pytest.raises(ArmError, match="set_position failed"):
+        xarm(FakeAPI(fail={"set_position"})).move_pose(Pose.from_xyz_rpy(400, 0, 650, 180, 0, 0))
 
 
 def test_close_disconnects():
@@ -469,10 +513,14 @@ def test_close_disconnects():
     assert api.disconnected
 
 
-def test_mock_arm_remembers_joints():
+def test_mock_arm_remembers_joints_and_pose_but_not_the_flange():
     arm = MockArm()
     arm.move_joints(START)
     assert arm.joints() == START
+    pose = Pose.from_xyz_rpy(400, 0, 650, 180, 0, 0)
+    arm.move_pose(pose)
+    assert arm.tcp_pose() is pose
+    assert arm.flange_pose() is None  # рука не справжня: де камера, невідомо
 
 
 def test_created_from_config(monkeypatch, no_real_arm):
@@ -482,6 +530,8 @@ def test_created_from_config(monkeypatch, no_real_arm):
     cfg["robot"].update(mock=False, ip="192.168.1.201", home_joints_deg=START)
     arm = create_arm(cfg)
     assert isinstance(arm, XArm) and arm.speed_deg_s == cfg["robot"]["joint_speed_deg_s"]
+    assert arm.speed_mm_s == cfg["robot"]["speed_mm_s"]
+    assert isinstance(arm.ik, ControllerIK)
     assert arm.home_joints == START
     assert arm.lift_mm == cfg["robot"]["lift_mm"]
     assert arm.move_timeout_s == cfg["robot"]["move_timeout_s"]
