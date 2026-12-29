@@ -86,6 +86,8 @@
 | `dataset_docs.py` | перегенеровує `meta/README.md`, `description.md`, `metrics.md` |
 | `import_roboflow.py` | Roboflow «ROOT» (shadowjak) → `data/labels/external/roboflow_shadowjak/` (їхні 6 класів + наша модель для решти) |
 | `build_v8.py` | `v8_roboflow_<дата>` з цих міток |
+| `build_v9_keep.py` | `v9_keep_<дата>`: v6 + Фортеця котів (13-й клас) і тест Фортеці на чужих столах `test_keep_bgg` |
+| `eval_keep.py` | 12 старих класів і Фортеця окремо: AP50, знайдене й хибне при впевненості 0.4 / 0.7 |
 | `clean_labeller.py` | модель розмітки без val/test кадрів і її перевірка на val |
 
 ## Старі датасети `legacy_v2`…`legacy_v5`

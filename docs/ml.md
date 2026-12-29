@@ -70,6 +70,7 @@ data/
 │   └── external/            #   чужа розмітка (roboflow_shadowjak: людина з Roboflow + наша модель для відсутніх класів)
 ├── splits.json              # train / val / test по джерелах (версія 5 — ml/dataset/make_splits.py)
 ├── datasets/                # ЗБИРАЄТЬСЯ скриптами, руками не правимо. Правила — ml/dataset/STANDARD.md
+│   ├── v9_keep_2026-12-29/  #   v6 + жетон Keep, 13 класів (ml/dataset/build_v9_keep.py)
 │   ├── v6_2026-11-09/       #   поточний мультидатасет: meta/, classes.yaml, manifest.json, <джерело>/{images,labels,yolo}
 │   │                        #   старі, до стандарту (YOLO), за часом:
 │   ├── legacy_v1/           #   стара схема, 10 класів (synth_v1, real, video_*); звідси беруться кадри скану й відео
@@ -90,14 +91,14 @@ models/                      # ваги для рантайму й старто�
 
 ## Яку модель запускати
 
-На роботі запускаємо **`v5_all_s0`**: YOLO11s, 12 класів, 1280 px. На 41 тестовому кадрі mAP50 0.948,
-mAP50-95 0.580 ([запис 2026-11-08](../ml/research/2026-11-08-separate-vs-single-model.md)).
+На роботі запускаємо **`v9_keep_legacy_boxes_s0`**: YOLO11s, 13 класів (12 цільових і жетон Keep), 1280 px. На 41 тестовому
+кадрі 12 цільових класів мають mAP50 0.940, mAP50-95 0.580 ([запис 2026-12-29](../ml/research/2026-12-29-keep-token.md)).
 
-1. Завантажити `v5_all_s0.pt` з [релізу `weights-v5_all_s0`](https://github.com/olenakshyk/RootBot67/releases/tag/weights-v5_all_s0)
+1. Завантажити `v9_keep_legacy_boxes_s0.pt` з [релізу `weights-v9_keep_legacy_boxes_s0`](https://github.com/olenakshyk/RootBot67/releases/tag/weights-v9_keep_legacy_boxes_s0)
    (19 МБ) у `models/`:
 
    ```bash
-   curl -fL -o models/v5_all_s0.pt https://github.com/olenakshyk/RootBot67/releases/download/weights-v5_all_s0/v5_all_s0.pt
+   curl -fL -o models/v9_keep_legacy_boxes_s0.pt https://github.com/olenakshyk/RootBot67/releases/download/weights-v9_keep_legacy_boxes_s0/v9_keep_legacy_boxes_s0.pt
    ```
 
 2. Увімкнути її в `config/local.yaml`:
@@ -106,11 +107,14 @@ mAP50-95 0.580 ([запис 2026-11-08](../ml/research/2026-11-08-separate-vs-si
    vision:
      piece_model:
        type: yolo
-       weights: models/v5_all_s0.pt
+       weights: models/v9_keep_legacy_boxes_s0.pt
    ```
 
-**Обмеження:** класу `marquise_keep_token` у моделі немає, тож жетон Keep вона не розпізнає,
-і після огляду бот вважає Keep знищеним (FR-V29 у [requirements/detector.md](requirements/detector.md)).
+**Обмеження:** Keep модель знаходить не завжди: на фото столів, яких немає в навчанні, — 12 з 18 при `vision.min_confidence` 0.4,
+найгірше — жетони, менші за 20 px. Якщо Keep не знайдено, після огляду бот вважає його знищеним
+(FR-V29 у [requirements/detector.md](requirements/detector.md)). На кадрах з камери робота модель ще не перевірено.
+
+Попередня модель `v5_all_s0` (12 класів, без Keep) — у [релізі `weights-v5_all_s0`](https://github.com/olenakshyk/RootBot67/releases/tag/weights-v5_all_s0).
 
 ## Як запускати
 

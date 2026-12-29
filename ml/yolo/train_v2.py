@@ -1,6 +1,7 @@
 """Train a detector on a built scheme-v2 dataset and score it on every test set.
 
     python -m ml.yolo.train_v2 <dataset> <subset> <run-name> [--init W] [--epochs N] [--imgsz 1024] [--batch 8] [--arch yolo|rtdetr] [--seed 0]
+                             [--lr0 LR]   fine-tuning: AdamW with this start rate instead of ultralytics' own choice
 
 Dataset: a glued combo (ml/dataset/combine.py, path to its data.yaml) or one folder in data/datasets whose data.yaml
 lists `subsets` (legacy_v5). The subset's classes are picked with ultralytics `classes=`, the head keeps all 12 classes
@@ -45,6 +46,7 @@ def main():
     ap.add_argument('--init', default=str(MODELS / 'yolo11s.pt')); ap.add_argument('--epochs', type=int, default=40)
     ap.add_argument('--imgsz', type=int, default=1024); ap.add_argument('--batch', type=int, default=8)
     ap.add_argument('--arch', default='yolo'); ap.add_argument('--test-only', action='store_true'); ap.add_argument('--seed', type=int, default=0)
+    ap.add_argument('--lr0', type=float)
     a = ap.parse_args()
     root, classes = layout(a.dataset, a.subset)
     if not a.test_only:
@@ -52,11 +54,13 @@ def main():
         from ml.yolo.augment import patch_strong
         patch_strong()
         M = (RTDETR if a.arch == 'rtdetr' else YOLO)(a.init)
+        # as optimizer=auto sets them for AdamW; the default warmup_bias_lr 0.1 would wreck trained biases
+        opt = dict(optimizer='AdamW', lr0=a.lr0, momentum=0.9, warmup_bias_lr=0.0, warmup_epochs=1) if a.lr0 else {}
         M.train(data=str(root / 'data.yaml'), classes=classes, seed=a.seed, epochs=a.epochs, imgsz=a.imgsz, batch=a.batch, project=str(RUNS), name=a.name, exist_ok=True,
                 workers=4, val=False, plots=False, verbose=False, amp=True, patience=1000,
-                hsv_h=0.02, hsv_s=0.6, hsv_v=0.6, degrees=10, perspective=0.0005, scale=0.5, translate=0.1, mosaic=1.0, close_mosaic=8)
+                hsv_h=0.02, hsv_s=0.6, hsv_v=0.6, degrees=10, perspective=0.0005, scale=0.5, translate=0.1, mosaic=1.0, close_mosaic=8, **opt)
     res = test(str(RUNS / a.name / 'weights' / 'last.pt'), root, a.arch, a.imgsz, classes)
-    json.dump(dict(dataset=a.dataset, subset=a.subset, classes=classes, seed=a.seed, init=a.init, epochs=a.epochs, tests=res), open(RUNS / a.name / 'tests.json', 'w'), indent=1)
+    json.dump(dict(dataset=a.dataset, subset=a.subset, classes=classes, seed=a.seed, init=a.init, epochs=a.epochs, lr0=a.lr0, tests=res), open(RUNS / a.name / 'tests.json', 'w'), indent=1)
     for k, v in res.items():
         print('RESULT', a.name, k, v['mAP50'], v['mAP50_95'], v['P'], v['R'], flush=True)
 

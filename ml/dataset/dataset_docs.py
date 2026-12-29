@@ -15,6 +15,7 @@ PARTS = ('train', 'val', 'test')
 
 
 def readme(D, M):
+    n = len(yaml.safe_load(open(D / 'classes.yaml'))['classes'])
     srcs = ' '.join(M['sources'])
     return f"""# {M['name']} — технічне
 
@@ -29,7 +30,7 @@ def readme(D, M):
 
 ## Будова
 
-- `classes.yaml` — 12 класів: номер у датасеті → назва → id у `ml/classes.py`; підмножини `warriors` / `other` / `all`.
+- `classes.yaml` — {n} класів: номер у датасеті → назва → id у `ml/classes.py`; підмножини `warriors` / `other` / `all`.
 - `manifest.json` — загальний: збірка, джерела, кількості по частинах, рамки по класах, що не взято.
 - `<джерело>/` ({', '.join(f'`{s}`' for s in M['sources'])}):
   - `manifest.json` — правило поділу; кожен кадр: частина, звідки скопійовано, sha1, хто розмітив, рамки по класах;
@@ -87,7 +88,7 @@ def description(D, M):
     notin = '\n'.join(f'- **{k}** — {v}' for k, v in M['not_included'].items())
     return f"""# {M['name']}
 
-Джерел: {len(M['sources'])}, {sum(T[p]['frames'] for p in T)} кадрів, {sum(T[p]['boxes'] for p in T)} рамок, 12 класів.
+Джерел: {len(M['sources'])}, {sum(T[p]['frames'] for p in T)} кадрів, {sum(T[p]['boxes'] for p in T)} рамок, {len(C['classes'])} класів.
 Зібрано {M['built']}.
 
 ## Джерела

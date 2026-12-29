@@ -1,6 +1,6 @@
 """Детектор для машинної розмітки і зіставлення рамок.
 
-- `Detector` — ансамбль моделей ultralytics, навчених на підмножині `all` (12 класів), повертає повні id класів
+- `Detector` — ансамбль моделей ultralytics, навчених на підмножині `all` (12 класів, з v9_keep — 13), повертає повні id класів
   `ml/classes.py`; за бажанням TTA і плитки для великих кадрів.
 - `fuse` — голосування ансамблю (WBF без урахування класу), `iou` — перетин рамок.
 - `colour_gate` — машинні рамки зелених / синіх плоских фігурок і воїнів з невідповідним кольором стають зонами ignore.
@@ -48,16 +48,15 @@ def fuse(preds, thr=0.55):
 
 
 class Detector:
-    """ensemble of ultralytics models trained on subset 'all' (12 classes) -> full class ids"""
+    """ensemble of ultralytics models trained on subset 'all' -> full class ids, by the class names in each model"""
     def __init__(self, weights, tta=False, tiles=False):
         from ultralytics import YOLO
-        from ml.classes import subset_ids
         self.models = [YOLO(w) for w in weights]
-        remap, _ = subset_ids('all'); self.inv = {k: c for c, k in remap.items()}; self.tta = tta; self.tiles = tiles
+        self.tta = tta; self.tiles = tiles
 
     def one(self, m, img):
         r = m.predict(img, imgsz=1024, conf=0.05, iou=0.6, augment=self.tta, verbose=False, max_det=300)[0].boxes
-        p = np.c_[r.xyxy.cpu().numpy(), r.conf.cpu().numpy(), [self.inv[int(c)] for c in r.cls.cpu().numpy()]] if len(r) else np.zeros((0, 6))
+        p = np.c_[r.xyxy.cpu().numpy(), r.conf.cpu().numpy(), [ID[m.names[int(c)]] for c in r.cls.cpu().numpy()]] if len(r) else np.zeros((0, 6))
         return p.astype(np.float32)
 
     def grid(self, m, img, n=3, ov=0.2):
