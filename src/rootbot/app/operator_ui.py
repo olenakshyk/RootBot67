@@ -3,7 +3,8 @@
 Зовнішній опис: docs/architecture.md -> app -> OperatorServer;
 вимоги: docs/requirements/operator-server.md.
 
-Як влаштовано: FastAPI (uvicorn) працюватиме у фоновому потоці, Orchestrator — у головному.
+Як влаштовано: FastAPI (uvicorn, app/operator_api.py) працює у фоновому потоці, Orchestrator —
+у головному.
 Сигнали: методи-обробники кладуть їх у queue.Queue (потокобезпечна),
 Orchestrator бере next_signal().
 Чого бот чекає від людини — WaitingFor у BotStatus.waiting_for (None — нічого, бот зайнятий).
@@ -17,8 +18,8 @@ Orchestrator бере next_signal().
 
 Сигнали, які згодом замінить робот, позначені AUT-n: docs/autonomy.md.
 
-Поки є лише ця частина в одній програмі; HTTP (шляхи, конфіг, FastAPI) — пізніше.
-Методи для застосунку вже названі так, як їх викликатимуть обробники HTTP.
+Тут немає нічого про HTTP: обробники в operator_api.py лише викликають методи нижче,
+тож у тестах Orchestrator сигнали можна подавати напряму.
 """
 
 from __future__ import annotations
@@ -30,7 +31,7 @@ from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import Any
 
-from rootbot.common.types import Faction, OrderCard, Suit
+from rootbot.common.types import Faction, OrderCard
 
 
 @dataclass(frozen=True)
@@ -89,6 +90,10 @@ class SignalRejected(ValueError):
     """Сигнал прийшов, коли бот чекає іншого; обробник HTTP повертає застосунку помилку."""
 
 
+class InvalidSignal(SignalRejected):
+    """Сигнал некоректний сам по собі (напр. кидок поза 0..die_max), байдуже, чого бот чекає."""
+
+
 _KEEP: Any = object()
 """Значення за замовчуванням у set_status: поле не передали, воно лишається як є."""
 
@@ -123,20 +128,13 @@ class OperatorServer:
         self._accept(CardGiven())
 
     def order_card(self, card: OrderCard) -> None:
-        """Приймає карту наказу: масть не ANY, у вартості крафту немає BIRD.
-
-        Некоректна карта піднімає SignalRejected з описом, що не так.
-        """
-        if card.suit is Suit.ANY:
-            raise SignalRejected("OrderCardRevealed rejected: card suit cannot be ANY")
-        if Suit.BIRD in card.craft_cost:
-            raise SignalRejected("OrderCardRevealed rejected: craft cost cannot contain BIRD")
+        """Приймає карту наказу. Масті перевіряє сам OrderCard: некоректну карту не створити."""
         self._accept(OrderCardRevealed(card))
 
     def dice_rolled(self, rolls: Sequence[int], vagabond_swords: int | None = None) -> None:
         """Приймає кидок: два цілі 0..die_max, мечі Бродяги — None або ціле >= 0.
 
-        Список із JSON стає кортежем. Некоректний кидок піднімає SignalRejected з описом, що не так.
+        Список із JSON стає кортежем. Некоректний кидок піднімає InvalidSignal з описом, що не так.
         """
         self._check_dice(rolls, vagabond_swords)
         self._accept(DiceRolled((rolls[0], rolls[1]), vagabond_swords))
@@ -186,13 +184,13 @@ class OperatorServer:
     def _check_dice(self, rolls: Sequence[int], vagabond_swords: int | None) -> None:
         valid_die = range(self._die_max + 1)
         if len(rolls) != 2 or not all(type(r) is int and r in valid_die for r in rolls):
-            raise SignalRejected(
+            raise InvalidSignal(
                 f"DiceRolled rejected: need 2 integers 0..{self._die_max}, got {rolls!r}"
             )
         if vagabond_swords is not None and not (
             type(vagabond_swords) is int and vagabond_swords >= 0
         ):
-            raise SignalRejected(
+            raise InvalidSignal(
                 f"DiceRolled rejected: vagabond_swords must be >= 0, got {vagabond_swords!r}"
             )
 
