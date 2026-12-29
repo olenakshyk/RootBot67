@@ -88,6 +88,30 @@ models/                      # ваги для рантайму й старто�
 
 Якщо дані лежать деінде, задайте `ROOTBOT67_DATA=/шлях/до/data`.
 
+## Яку модель запускати
+
+На роботі запускаємо **`v5_all_s0`**: YOLO11s, 12 класів, 1280 px. На 41 тестовому кадрі mAP50 0.948,
+mAP50-95 0.580 ([запис 2026-11-08](../ml/research/2026-11-08-separate-vs-single-model.md)).
+
+1. Завантажити `v5_all_s0.pt` з [релізу `weights-v5_all_s0`](https://github.com/olenakshyk/RootBot67/releases/tag/weights-v5_all_s0)
+   (19 МБ) у `models/`:
+
+   ```bash
+   curl -fL -o models/v5_all_s0.pt https://github.com/olenakshyk/RootBot67/releases/download/weights-v5_all_s0/v5_all_s0.pt
+   ```
+
+2. Увімкнути її в `config/local.yaml`:
+
+   ```yaml
+   vision:
+     piece_model:
+       type: yolo
+       weights: models/v5_all_s0.pt
+   ```
+
+**Обмеження:** класу `marquise_keep_token` у моделі немає, тож жетон Keep вона не розпізнає,
+і після огляду бот вважає Keep знищеним (FR-V29 у [requirements/detector.md](requirements/detector.md)).
+
 ## Як запускати
 
 Скрипти запускаються **з кореня репозиторію** як модулі:
