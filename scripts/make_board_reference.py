@@ -100,6 +100,10 @@ def check_on_frames(
         ransac_reproj_px=params["ransac_reproj_px"],
         min_inliers=params["min_inliers"],
         min_homography_det=params["min_homography_det"],
+        min_ncc=params["min_ncc"],
+        edge_blur_mm=params["edge_blur_mm"],
+        seen_margin_mm=params["seen_margin_mm"],
+        min_seen_share=params["min_seen_share"],
     )
     camera = FolderCamera(folder)
     out.mkdir(parents=True, exist_ok=True)

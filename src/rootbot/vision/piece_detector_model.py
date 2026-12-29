@@ -46,7 +46,8 @@ class PieceBox:
 
     def base_px(self) -> tuple[float, float]:
         """Точка основи фігурки на кадрі: середина нижнього краю рамки.
-        Поправка на висоту фігурки й нахил камери — згодом (vision/geometry.py)."""
+        З відомою позою камери точніша geometry.piece_base_point (поправка на висоту фігурки
+        й нахил камери)."""
         return (self.x1 + self.x2) / 2, self.y2
 
 
@@ -71,9 +72,20 @@ ClassTable = dict[str, tuple[Faction | None, PieceKind]]  # назва клас�
 
 
 class YoloPieceDetectorModel:
-    """YOLO (ultralytics). Ваги завантажуються й модель прогрівається при створенні."""
+    """YOLO (ultralytics). Ваги завантажуються й модель прогрівається при створенні.
 
-    def __init__(self, weights: Path, device: str, classes: ClassTable, min_confidence: float):
+    imgsz — довша сторона кадру в пікселях, до якої ultralytics масштабує кадр перед моделлю;
+    має збігатися з розміром, на якому модель навчали (1024–1280 px).
+    """
+
+    def __init__(
+        self,
+        weights: Path,
+        device: str,
+        classes: ClassTable,
+        min_confidence: float,
+        imgsz: int,
+    ):
         import torch
         from ultralytics import YOLO
 
@@ -82,6 +94,7 @@ class YoloPieceDetectorModel:
             device = "cpu"
         self.device = device
         self.min_confidence = min_confidence
+        self.imgsz = imgsz
         self._model: Any = YOLO(str(weights))
         names: dict[int, str] = self._model.names
         missing = sorted(name for name in names.values() if name not in classes)
@@ -96,7 +109,7 @@ class YoloPieceDetectorModel:
         if not frames:
             return []
         results = self._model.predict(
-            frames, device=self.device, conf=self.min_confidence, verbose=False
+            frames, device=self.device, conf=self.min_confidence, imgsz=self.imgsz, verbose=False
         )
         return [
             to_boxes(
@@ -145,6 +158,6 @@ def create_piece_detector_model(cfg: dict) -> PieceDetectorModel:
             raise FatalError(f"vision.piece_model.weights: no file {weights}")
         classes = parse_classes(m["classes"])
         return YoloPieceDetectorModel(
-            weights, m["device"], classes, cfg["vision"]["min_confidence"]
+            weights, m["device"], classes, cfg["vision"]["min_confidence"], int(m["imgsz"])
         )
     raise FatalError(f"vision.piece_model.type: unknown value {kind!r} (stub | yolo)")

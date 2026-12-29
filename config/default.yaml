@@ -8,6 +8,26 @@ robot:
     max_pulse: 850           # full stroke in SDK pulses (fully open)
     speed_rpm: 2000          # gripper motor speed, r/min
     timeout_s: 10            # how long set_position waits for the gripper to reach the target
+  # Fingertips of each gripper for the collision map (app/collisions/, ADR 0009), mm.
+  # The selected gripper (robot.gripper) must have all values, otherwise the bot does not start.
+  # null = not known here: real values of closed-source grippers go only to config/local.yaml.
+  gripper_fingers:
+    mock:                    # no hardware: about the size of a real parallel gripper, rounded
+      tip_width_mm: 22       # along the axis the fingers close on
+      tip_thickness_mm: 24   # across it
+      max_opening_mm: 99     # largest gap between the fingertips
+    ufactory:
+      tip_width_mm: null
+      tip_thickness_mm: null
+      max_opening_mm: null
+    somatic:
+      tip_width_mm: null
+      tip_thickness_mm: null
+      max_opening_mm: null
+  grasp_margin_mm: 3         # gap between a fingertip and the piece it holds or its neighbours
+  plan_margin_mm: 4          # bigger gap when MovePlanner picks a free spot, so the Manipulator has room to grasp; >= grasp_margin_mm
+  plan_spot_step_mm: 5       # step between candidate spots when MovePlanner looks for a free one
+  grasp_yaw_step_deg: 10     # step between finger angles to try when the piece rotation is unknown; whole degrees
   speed_mm_s: 100            # TCP speed during play
   debug_speed_mm_s: 50       # TCP speed when testing new motion code
   acc_mm_s2: 500
@@ -69,23 +89,39 @@ board:
   # Outer board size in mm [long side, short side], measured once. Origin: top-left board corner
   # with the ROOT logo top-right; X along the long side, Y down (towards the score track).
   size_mm: [570, 440]
+  # Base of each piece kind for the collision map (app/collisions/, ADR 0009), mm: [length, width].
+  # TBD: estimates from the simulation (ml/synthetic/assets.py), to be measured with a ruler.
+  piece_sizes_mm:
+    warrior: [16.5, 16.5]
+    building: [16, 16]
+    token: [16, 16]
+    pawn: [17, 17]           # the Vagabond's piece
+    keep: [17, 17]           # the Marquise's keep token
+    score: [16, 16]          # score track marker
+    die: [16, 16]
   detector:                  # TBD: tune on real frames
     ratio_test: 0.75         # Lowe's ratio test for keypoint matches
     ransac_reproj_px: 3.0    # RANSAC inlier threshold, reference image px
     min_inliers: 40          # fewer -> board not found, fall back to the last good homography
     min_homography_det: 1.0e-9  # |det| below -> degenerate homography (board squashed to a line), not found
+    min_ncc: 0.1             # frame warped onto the reference must correlate with it (edge maps, NCC) at least this much
+    edge_blur_mm: 1.5        # Gaussian sigma for the edge maps compared by min_ncc, board mm
+    seen_margin_mm: 7.5      # NCC skips this band along the edge of the visible part of the board, board mm
+    min_seen_share: 0.02     # less than this share of the reference visible -> NCC is 0, board not found
   # Score track cells 0..game.win_points [x, y] in board mm, for the bot's score token - TBD.
   # Empty: the score token is not moved; otherwise exactly game.win_points + 1 points
   score_track_mm: []
-  piece_spacing_mm: 30       # min distance between piece centers when placing (piece + gripper fingers) - TBD
   max_shift_mm: 3            # board pose changed more than this since the last scan -> tell the operator
   warp_px_per_mm: 2
 
 vision:
   piece_model:               # vision/piece_detector_model.py; created once at startup
-    type: stub               # stub | yolo
-    weights: null            # trained weights (.pt) for type yolo; none yet — the model is in development
+    type: yolo               # yolo | stub (finds nothing; no weights or torch needed)
+    # Trained weights, not in git: download from the GitHub release weights-v9_keep_legacy_boxes_s0
+    # (docs/getting-started.md)
+    weights: models/v9_keep_legacy_boxes_s0.pt
     device: cuda             # cuda | cpu (falls back to cpu if there is no GPU)
+    imgsz: 1280              # frame long side fed to the model, px; match the training size (1024-1280)
     classes:                 # model class NAME -> [faction or null, kind]; every model class must be listed
       marquise_warrior: [marquise_bot, warrior]
       eyrie_warrior: [eyrie, warrior]
@@ -100,6 +136,16 @@ vision:
       alliance_score: [alliance, score]
       vagabond_score: [vagabond, score]
       die: [null, die]
+  # Centre height of each piece kind above the board, mm (vision/geometry.py: base point of a piece
+  # from the ray through its box centre). Footprint diameter / full height in comments, mm.
+  piece_heights_mm:
+    warrior: 11              # Ø15, 22 high
+    pawn: 12                 # Ø16, 24 high (Vagabond)
+    building: 2              # 21 wide, 4 high
+    token: 2                 # Ø20-21, 4 high
+    keep: 2                  # Ø21, 4 high
+    score: 2                 # Ø21, 4 high
+    die: 8                   # 17 wide, 16 high
   min_confidence: 0.4        # boxes below are dropped
   sure_confidence: 0.7       # between min and sure -> "low confidence" -> recheck
   min_coverage: 0.97         # a scan is complete when frames cover this share of the target (board / clearings)
@@ -117,7 +163,9 @@ supply:
   slots_mm: []
 
 game:
-  dice: manual               # manual: the operator enters each roll in the app | automated: the robot throws real dice (planned)
+  # software: the bot rolls, the app shows the roll | manual: the operator enters each roll in the app |
+  # automated: the robot throws real dice (planned)
+  dice: software
   win_points: 30             # whoever reaches this many VP wins at once: the bot when its VP land, the humans at the start of a bot turn
   die_max: 3                 # highest value on a battle die (dice are 0..3)
   birdsong:
@@ -129,8 +177,12 @@ game:
     total_warriors: 25       # all bot warriors; supply = this minus warriors on the map
   evening:
     schedule_size: 5         # draw order cards until the Schedule of Orders has this many
-  traits:
-    card_given_points: 1     # Poor Manual Dexterity: VP when a player would give the bot a card
+  battle:
+    points_per_building: 1   # VP for each enemy building or token the bot removes in battle
+  bonus_points:              # VP between turns, by the operator's signal (POST /signals/bonus-score); every reason is required
+    card_given: 1            # Poor Manual Dexterity: a player would give the bot a card
+    brutal_tactics: 1        # Brutal Tactics: a player attacking the bot deals the extra hit
+    stand_and_deliver: 1     # Stand and Deliver!: a player takes a card "from the bot" (top of the deck)
 
 logging:
   level: info                # debug | info | warning
@@ -139,12 +191,14 @@ logging:
 orchestrator:
   tick_period_s: 0.1         # how often the Behaviour Tree is ticked
   step_retries: 3            # a failed turn step is repeated this many times, then the bot waits for a human
-  card_given_delay_s: 4      # after "card given" the arm waits this long before moving the score token
+  bonus_score_delay_s: 4     # after a bonus score signal the arm waits this long before moving the score token
+  new_game_wait_s: null      # after game over, wait this long for "Play again"; null -> until Ctrl+C
+  notice_s: 4                # the app shows the bot's Birdsong notice (VP scored) this long before Daylight
 
 operator_server:            # HTTP API for the operator app (app/operator_api.py, ADR 0006)
   host: 0.0.0.0              # all interfaces: the app runs on a phone/tablet in the same Wi-Fi
   port: 8000                 # 0 -> any free port (tests)
-  cors_origins: ["*"]        # web pages allowed to call the API from a browser; [] -> none
+  cors_origins: []           # other web pages allowed to call the API; [] -> none (the app comes from this server)
   start_timeout_s: 5         # wait this long for the server to listen, then retry (startup.retries)
 
 startup:

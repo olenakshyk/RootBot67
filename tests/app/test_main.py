@@ -48,13 +48,17 @@ def test_fatal_is_not_retried():
 def _config(tmp_path, **overrides):
     cfg = load_config()
     cfg["robot"]["mock"] = True
+    cfg["robot"]["gripper"] = "mock"
     cfg["camera"]["source"] = "folder"
     frames = tmp_path / "frames"
     frames.mkdir()
     (frames / "f1.jpg").write_bytes(b"")
     cfg["camera"]["folder"] = str(frames)
     cfg["logging"]["dir"] = str(tmp_path / "logs")
+    cfg["vision"]["piece_model"]["type"] = "stub"  # ваг у git немає
     cfg["operator_server"]["port"] = 0  # будь-який вільний порт: 8000 може бути зайнятий
+    cfg["orchestrator"]["new_game_wait_s"] = 0  # після кінця гри не чекати «Play again»
+    cfg["orchestrator"]["new_game_wait_s"] = 0  # після кінця гри не чекати «Play again»
     reference = tmp_path / "board.png"  # еталон дошки: будь-яка текстура з ключовими точками
     texture = np.random.default_rng(0).integers(0, 255, (200, 300, 3), dtype=np.uint8)
     cv2.imwrite(str(reference), cv2.GaussianBlur(texture, (5, 5), 0))
@@ -205,7 +209,7 @@ def test_gripper_failure_at_exit_keeps_fatal_exit_code(tmp_path, monkeypatch):
     gripper = RecordingGripper(fail=(f"set_position {main_mod.GRIPPER_OPEN}", "disconnect"))
     monkeypatch.setattr(main_mod, "create_gripper", lambda cfg: gripper)
 
-    def broken_planner(cfg, board):
+    def broken_planner(cfg, board, board_map):
         raise FatalError("planner broken")
 
     monkeypatch.setattr(main_mod, "create_move_planner", broken_planner)

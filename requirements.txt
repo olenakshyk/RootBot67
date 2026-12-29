@@ -5,7 +5,7 @@
 # Ядро
 numpy>=1.26
 pyyaml>=6.0
-py_trees>=2.2
+py_trees>=2.2  # Orchestrator: Behaviour Tree (docs/decisions/0007-behaviour-tree.md)
 
 # HTTP API застосунку оператора
 fastapi>=0.110

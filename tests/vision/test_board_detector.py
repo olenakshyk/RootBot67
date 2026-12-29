@@ -39,6 +39,10 @@ def detector(reference):
         ransac_reproj_px=3.0,
         min_inliers=40,
         min_homography_det=1e-9,
+        min_ncc=0.1,
+        edge_blur_mm=1.5,
+        seen_margin_mm=7.5,
+        min_seen_share=0.02,
     )
 
 
@@ -95,3 +99,29 @@ def test_partial_view_sees_only_part_of_board(reference, detector):
 def test_no_board_on_frame(detector):
     noise = np.random.default_rng(5).integers(0, 255, (600, 800, 3), dtype=np.uint8)
     assert detector.find(noise) is None
+
+
+def test_edge_ncc_tells_right_homography_from_wrong(reference, detector):
+    frame, to_frame = camera_frame(reference, [(120, 80), (700, 110), (760, 540), (60, 500)])
+    to_ref = np.linalg.inv(to_frame)
+    shift = np.array([[1, 0, 60], [0, 1, 40], [0, 0, 1]], dtype=np.float64)  # +60, +40 мм
+    shifted = shift @ to_ref
+    assert detector.edge_ncc(frame, to_ref) > 0.5
+    assert detector.edge_ncc(frame, shifted) < 0.1
+
+
+def test_board_rejected_below_min_ncc(reference):
+    frame, _ = camera_frame(reference, [(120, 80), (700, 110), (760, 540), (60, 500)])
+    strict = BoardDetector(
+        reference,
+        PX_PER_MM,
+        ratio_test=0.75,
+        ransac_reproj_px=3.0,
+        min_inliers=40,
+        min_homography_det=1e-9,
+        min_ncc=1.01,
+        edge_blur_mm=1.5,
+        seen_margin_mm=7.5,
+        min_seen_share=0.02,
+    )
+    assert strict.find(frame) is None  # кореляція не буває більшою за 1
