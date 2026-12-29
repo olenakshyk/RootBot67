@@ -1,0 +1,19 @@
+name: board_autumn
+source: root_materials/root_board_photo/IMG_20261106_114643.jpg
+size_mm:
+- 570.0
+- 440.0
+px_per_mm: 2.0
+image: board_autumn.png
+image_size_px:
+- 1140
+- 880
+corners_px:
+- - 317.2
+  - 2079.5
+- - 8809.6
+  - 2609.9
+- - 8594.4
+  - 9881.9
+- - 321.2
+  - 10224.7
