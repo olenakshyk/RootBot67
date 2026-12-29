@@ -52,6 +52,11 @@ class BoardHomography:
     board_points_px: npt.NDArray[np.float32]  # Nx2: де та сама пляма на еталоні, px еталона
     px_per_mm: float  # масштаб еталона: board_points_px / px_per_mm = мм дошки
 
+    @property
+    def inliers(self) -> int:
+        """Скільки пар кадр ↔ еталон узгоджуються з гомографією (якість)."""
+        return len(self.frame_points_px)
+
     def to_board_mm(self, x: float, y: float) -> BoardPoint:
         """Піксель кадру -> точка на дошці, мм."""
         p = self.to_board @ np.array([x, y, 1.0])

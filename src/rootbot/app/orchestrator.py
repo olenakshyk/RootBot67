@@ -264,6 +264,7 @@ class Orchestrator:
         2. розпізнати (detect); огляд, що не покрив жодної галявини (з request.clearings, якщо
            задано), — знову з кроку 1 для всієї цілі, а після ліміту — TemporaryError;
         3. уточнювати, поки детектору є що переглянути (refine).
+        Без кадрів (Scanner нічим не може допомогти) той самий запит не повторюється.
         Найкраще, що є, оновлює BoardMap (галявини з request.clearings або всі видимі) і
         повертається."""
         rechecks = 0
@@ -271,8 +272,12 @@ class Orchestrator:
             missing = self.detector.add_frames(self.scanner.scan(request), target=target)
             while missing and rechecks < self.max_rechecks:
                 rechecks += 1
-                missing = self.detector.add_frames(self.scanner.scan(missing))
+                frames = self.scanner.scan(missing)
+                if not frames:
+                    break
+                missing = self.detector.add_frames(frames)
             obs, recheck = self.detector.detect()
+            self.scanner.set_board_pose(obs.board_pose)  # пози переглядів — від нової пози дошки
             if self._covers_any_clearing(obs, request):
                 break
             if rechecks >= self.max_rechecks:
@@ -281,7 +286,11 @@ class Orchestrator:
             log.warning(f"{self._nothing_seen(request)}: scanning again")
         while recheck and rechecks < self.max_rechecks:
             rechecks += 1
-            obs, recheck = self.detector.refine(obs, self.scanner.scan(recheck))
+            frames = self.scanner.scan(recheck)
+            if not frames:
+                break
+            obs, recheck = self.detector.refine(obs, frames)
+            self.scanner.set_board_pose(obs.board_pose)
         if recheck:
             log.warning(f"still unsure after {rechecks} rechecks: {recheck}")
         self.board_map.update(obs, request.clearings if request is not None else None)

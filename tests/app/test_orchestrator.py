@@ -28,6 +28,7 @@ from rootbot.common.types import (
     OrderCard,
     PieceCounts,
     PieceKind,
+    Pose,
     Suit,
 )
 from rootbot.config import load_config
@@ -56,7 +57,9 @@ class Fakes:
         self.observations = observations
         self.missing: list = []  # що add_frames по черзі каже «ще не видно»; порожньо — видно все
         self.moves_to_fail = 0
+        self.helpless = False  # Scanner не має чим допомогти: на перегляди кадрів немає
         self.homes_to_fail = 0
+        self.board_poses: list = []  # що Orchestrator передав Scanner.set_board_pose
 
     # Arm
     def home(self) -> None:
@@ -68,7 +71,10 @@ class Fakes:
     # Scanner
     def scan(self, request=None):
         self.calls.append("scan" if request is None else f"scan {request.clearings}")
-        return ["frame"]
+        return [] if self.helpless and request is not None else ["frame"]
+
+    def set_board_pose(self, board_in_base) -> None:
+        self.board_poses.append(board_in_base)
 
     # Detector
     def _next(self):
@@ -800,6 +806,23 @@ def test_detector_refines_until_sure():
     o, fakes, server = make([(BEFORE_BATTLE, unsure), (AFTER_BATTLE, unsure), (AFTER_BATTLE, None)])
     assert o.observe_board() is AFTER_BATTLE
     assert fakes.calls == ["scan", "add", "detect", "scan [5]", "refine", "scan [5]", "refine"]
+
+
+def test_scanner_follows_the_board_pose_of_each_detect_and_refine():
+    unsure = RecheckRequest([C(5)], [RecheckReason.DISAGREE])
+    moved = Pose.from_xyz_rpy(400, -220, 0, 180, 0, 0)
+    found, lost = replace(BEFORE_BATTLE, board_pose=moved), replace(AFTER_BATTLE, board_pose=None)
+    o, fakes, server = make([(found, unsure), (lost, None)])
+    o.observe_board()
+    assert fakes.board_poses == [moved, None]  # None Scanner пропускає сам (лишає попередню)
+
+
+def test_no_frames_no_repeated_request():
+    o, fakes, server = make([(BEFORE_BATTLE, RecheckRequest([C(5)], [RecheckReason.DISAGREE]))])
+    fakes.missing = [RecheckRequest([C(5)], [RecheckReason.NOT_VISIBLE])] * 2
+    fakes.helpless = True
+    assert o.observe_board() is BEFORE_BATTLE
+    assert fakes.calls == ["scan", "add", "scan [5]", "detect", "scan [5]"]
 
 
 def test_rechecks_share_one_limit():
