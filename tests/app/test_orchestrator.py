@@ -1,13 +1,22 @@
 """Orchestrator з фейковими модулями: перевіряємо порядок дій і реакцію на сигнали."""
 
+import random
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from rootbot.app.move_planner import MovePlanner
-from rootbot.app.operator_ui import OperatorServer, SignalRejected, WaitingFor
-from rootbot.app.orchestrator import Orchestrator
+from rootbot.app.operator_ui import (
+    BattleInfo,
+    InvalidSignal,
+    Notice,
+    OperatorServer,
+    Phase,
+    SignalRejected,
+    WaitingFor,
+)
+from rootbot.app.orchestrator import Orchestrator, wait_for_new_game
 from rootbot.common.errors import FatalError
 from rootbot.common.types import BoardPoint, ClearingId, Faction, OrderCard, PieceCounts, Suit
 from rootbot.config import load_config
@@ -101,6 +110,8 @@ def make(observations, **game):
     cfg = load_config()
     cfg["orchestrator"]["tick_period_s"] = 0
     cfg["orchestrator"]["card_given_delay_s"] = 0
+    cfg["orchestrator"]["notice_s"] = 0
+    cfg["game"]["dice"] = "manual"  # кидок у тестах задає тест; кидок бота — dice="software"
     cfg["game"].update(game)
     board = load_board(AUTUMN)
     fakes = Fakes(observations)
@@ -155,12 +166,16 @@ def test_full_turn_order():
     tick_until(o, waiting(server, WaitingFor.ORDER_CARD))
     assert o.ctx.state.scores[BOT] == 2  # Світанок: панує на 1 з 5 воїнами
 
+    assert server.current_state().phase == Phase.DAYLIGHT
     server.order_card(FOX_1)
     tick_until(o, waiting(server, WaitingFor.DICE))
+    assert server.current_state().battle == BattleInfo(C(1), EYRIE)  # застосунку: з ким бій
     server.dice_rolled((3, 0))  # бот 3 влучання, Династія 0
     tick_until(o, removing(server))
+    assert server.current_state().battle is None
     server.your_turn()
     tick_until(o, lambda: not o.ctx.in_turn)
+    assert server.current_state().phase is None  # хід скінчився
 
     c1, c2 = center(o, 1), center(o, 2)
     p0, p1 = AFTER_BATTLE.positions[C(1)][BOT][:2]
@@ -184,11 +199,51 @@ def test_full_turn_order():
     assert not o.ctx.in_turn
 
 
+def test_bot_rolls_the_dice():
+    o, fakes, server = make([BEFORE_BATTLE, AFTER_BATTLE], dice="software")
+    o.rng = random.Random(1)
+    tick_until(o, waiting(server, WaitingFor.YOUR_TURN))
+    server.your_turn()
+    tick_until(o, waiting(server, WaitingFor.ORDER_CARD))
+    server.order_card(FOX_1)
+    tick_until(o, waiting(server, WaitingFor.DICE))
+    rolls = server.current_state().battle.rolls
+    assert rolls is not None and all(0 <= r <= o.die_max for r in rolls)
+    for _ in range(3):  # кидок не змінюється, поки бот чекає (перезавантаження сторінки)
+        o.tree.tick()
+    assert server.current_state().battle.rolls == rolls
+    other = ((rolls[0] + 1) % (o.die_max + 1), rolls[1])
+    with pytest.raises(InvalidSignal, match="the bot rolled"):
+        server.dice_rolled(other)
+    server.dice_rolled(rolls)
+    tick_until(o, removing(server))
+    assert o.ctx.rolled is None
+
+
+def test_birdsong_notice_pauses_before_daylight():
+    o, fakes, server = make([BEFORE_BATTLE])
+    o.notice_s = 60  # застосунок показує повідомлення, бот чекає
+    tick_until(o, waiting(server, WaitingFor.YOUR_TURN))
+    server.your_turn()
+    tick_until(o, lambda: server.current_state().notice is not None)
+    now = server.current_state()
+    assert now.notice == Notice("birdsong", 2, (C(1),), 60)
+    assert now.phase == Phase.BIRDSONG
+    for _ in range(5):
+        o.tree.tick()
+    assert server.current_state().waiting_for is None  # ще не просить карту наказу
+    o.ctx.notice_until = 0  # час минув
+    tick_until(o, waiting(server, WaitingFor.ORDER_CARD))
+    assert server.current_state().notice is None
+
+
 def test_day_restarts_on_card_without_craft_cost():
     o, fakes, server = make([BEFORE_BATTLE, AFTER_BATTLE])
     tick_until(o, waiting(server, WaitingFor.YOUR_TURN))
     server.your_turn()
     tick_until(o, waiting(server, WaitingFor.ORDER_CARD))
+    now = server.current_state()
+    assert (now.cards_left, now.day_again) == (5, False)
     server.order_card(OrderCard(Suit.MOUSE, ()))  # без вартості крафту, боїв на мишачих немає
     tick_until(
         o,
@@ -196,9 +251,24 @@ def test_day_restarts_on_card_without_craft_cost():
             o.ctx.cards_used == 1 and server.current_state().waiting_for == WaitingFor.ORDER_CARD
         ),
     )
+    now = server.current_state()  # застосунок пояснює, чому знову просить карту
+    assert (now.cards_left, now.day_again) == (4, True)
     server.order_card(OrderCard(Suit.RABBIT, (Suit.RABBIT,)))
     tick_until(o, waiting(server, WaitingFor.YOUR_TURN))
     assert o.ctx.cards_used == 2
+    assert not server.current_state().day_again
+
+
+def test_evening_when_schedule_runs_out():
+    o, fakes, server = make([BEFORE_BATTLE, AFTER_BATTLE])
+    tick_until(o, waiting(server, WaitingFor.YOUR_TURN))
+    server.your_turn()
+    for _ in range(5):  # увесь Розклад без вартості крафту
+        tick_until(o, waiting(server, WaitingFor.ORDER_CARD))
+        server.order_card(OrderCard(Suit.MOUSE, ()))
+    tick_until(o, waiting(server, WaitingFor.YOUR_TURN))
+    assert o.ctx.cards_used == 5  # шостої карти бот не просив: одразу Вечір
+    assert server.current_state().message == "draw 5 order cards into the Schedule"
 
 
 def test_failed_step_retries_then_waits_for_human():
@@ -212,12 +282,14 @@ def test_failed_step_retries_then_waits_for_human():
     server.order_card(FOX_1)
     tick_until(o, lambda: server.current_state().step.startswith("needs help"))
     assert server.current_state().error is not None
+    assert server.current_state().stuck_on == "Moves"
     for _ in range(3):
         o.tree.tick()  # без людини не продовжує
     assert server.current_state().step.startswith("needs help")
 
     fakes.moves_to_fail = 0
     server.your_turn()  # людина допомогла
+    tick_until(o, lambda: server.current_state().stuck_on is None)
     tick_until(o, lambda: not o.ctx.in_turn)
     from_c1 = tuple(f"move {p} -> " for p in alone.positions[C(1)][BOT])
     moved = [c for c in fakes.calls if c.startswith(from_c1)]
@@ -519,6 +591,10 @@ def test_birdsong_reaching_win_points_ends_the_game_at_once():
     assert o.ctx.state.scores[BOT] == 30
     assert not o.ctx.in_turn and o.ctx.arm_actions == [] and o.planner.goals == []
     assert server.current_state().message == "bot reached 30 VP: game over"
+    assert o.ctx.winner == BOT
+    o.run()  # кінець гри: бот чекає «Play again»
+    now = server.current_state()
+    assert (now.waiting_for, now.game_over, now.winner) == (WaitingFor.NEW_GAME, True, BOT)
 
 
 def test_card_given_reaching_win_points_ends_the_game():
@@ -539,9 +615,9 @@ def test_card_given_reaching_win_points_ends_the_game():
 
 @pytest.mark.parametrize(
     ("dice", "error"),
-    [("automated", "is planned"), ("software", "unknown value 'software'")],
+    [("automated", "is planned"), ("magic", "unknown value 'magic'")],
 )
-def test_dice_other_than_manual_stop_at_construction(dice, error):
+def test_unsupported_dice_stop_at_construction(dice, error):
     with pytest.raises(FatalError, match=error):
         make([BEFORE_BATTLE], dice=dice)
 
@@ -560,13 +636,38 @@ def test_win_points_end_the_game():
     server.your_turn()
     tick_until(o, lambda: o.ctx.game_over)
     assert fakes.calls[-1] == "home"
+    assert o.ctx.winner == EYRIE
 
 
 def test_end_game_signal_stops_run():
     o, fakes, server = make([BEFORE_BATTLE])
+    server.set_status(message="remove 2 warriors")  # з минулої партії
     server.end_game()
     o.run()
-    assert server.current_state().step == "game over"
+    now = server.current_state()
+    assert (now.step, now.waiting_for, now.winner) == ("game over", WaitingFor.NEW_GAME, None)
+    assert now.game_over and not now.message  # нова партія почалась із чистого стану
+
+
+def test_end_game_mid_turn_sends_the_arm_home():
+    o, fakes, server = make([BEFORE_BATTLE])
+    tick_until(o, waiting(server, WaitingFor.YOUR_TURN))
+    server.your_turn()
+    tick_until(o, waiting(server, WaitingFor.ORDER_CARD))
+    server.end_game()
+    o.run()
+    assert fakes.calls[-1] == "home"
+    assert not o.ctx.in_turn
+
+
+def test_wait_for_new_game():
+    server = OperatorServer(die_max=3)
+    server.set_status(waiting_for=WaitingFor.NEW_GAME)
+    server.end_game()  # після кінця гри інші сигнали відкидаються
+    server.new_game()
+    assert wait_for_new_game(server, poll_s=0, timeout_s=1)
+    assert server.next_signal() is None
+    assert not wait_for_new_game(server, poll_s=0, timeout_s=0)
 
 
 @pytest.mark.parametrize("track", [[BoardPoint(0, i) for i in range(31)]])

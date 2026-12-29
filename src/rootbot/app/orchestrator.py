@@ -16,11 +16,15 @@ TurnContext.actions лише після планування.
 Галявину, якої не знає MovePlanner (ClearingNeedsScan), крок оглядає й повторюється (Step.update):
 спершу виконує вже сплановані переміщення, потім частковий огляд цієї галявини, як після боїв.
 Не знає її й після огляду — звичайний невдалий крок: повтори, потім людина (RetryOrAskHuman).
+
+Кубики бою (game.dice): software — кидає бот (кидок у BattleInfo.rolls, застосунок його показує й
+підтверджує); manual — кидок вводить людина в застосунку.
 """
 
 from __future__ import annotations
 
 import logging
+import random
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
@@ -31,18 +35,22 @@ from py_trees.common import Status
 from rootbot.app.move_planner import ClearingNeedsScan, MovePlanner
 from rootbot.app.operator_ui import (
     ANSWERS,
+    BattleInfo,
     CardGiven,
     DiceRolled,
     EndGame,
+    NewGame,
+    Notice,
     OperatorServer,
     OrderCardRevealed,
+    Phase,
     WaitingFor,
     YourTurn,
 )
 from rootbot.common.errors import FatalError, TemporaryError
 from rootbot.common.types import ClearingId, Faction, OrderCard
 from rootbot.game import marquise_bot as bot
-from rootbot.game.actions import Battle, BattleResult, Move, Recruit
+from rootbot.game.actions import Battle, BattleResult, Move, Recruit, Score
 from rootbot.game.board import Board
 from rootbot.game.state import BOT, GameState
 from rootbot.robot.arm import Arm
@@ -77,6 +85,7 @@ class TurnContext:
     resume: bool = False  # «Хід бота» під час ходу: людина допомогла, продовжити
     waiting_for: WaitingFor | None = None  # запит до людини, відповідь на який ще не прочитано
     game_over: bool = False
+    winner: Faction | None = None  # хто набрав win_points
     cards_given: int = 0
     order_cards: list[OrderCard] = field(default_factory=list)
     dice: list[DiceRolled] = field(default_factory=list)
@@ -90,6 +99,9 @@ class TurnContext:
     battles: list[Battle] = field(default_factory=list)
     battle_index: int = 0
     removals: list[str] = field(default_factory=list)
+    rolled: tuple[int, int] | None = None  # кидок бота для поточного бою (game.dice: software)
+    birdsong: Score | None = None  # ПО на Світанку цього ходу: про них бот розповідає людям
+    notice_until: float | None = None  # time.monotonic(), до якого показується повідомлення
     restart_day: bool = False  # карта без вартості крафту (recruits -> None): День ще раз
     error: str | None = None
 
@@ -118,16 +130,21 @@ class Orchestrator:
         self.tick_period_s: float = cfg["orchestrator"]["tick_period_s"]
         self.step_retries: int = cfg["orchestrator"]["step_retries"]
         self.card_given_delay_s: float = cfg["orchestrator"]["card_given_delay_s"]
+        self.notice_s: float = cfg["orchestrator"]["notice_s"]
         self.max_rechecks: int = cfg["camera"]["max_rechecks"]
         self.win_points: int = cfg["game"]["win_points"]
         self.schedule_size: int = cfg["game"]["evening"]["schedule_size"]
         dice = cfg["game"]["dice"]
         if dice == "automated":
             raise FatalError(
-                "game.dice: 'automated' (the robot throws real dice) is planned; use 'manual'"
+                "game.dice: 'automated' (the robot throws real dice) is planned;"
+                " use 'software' or 'manual'"
             )
-        if dice != "manual":
-            raise FatalError(f"game.dice: unknown value {dice!r}; use 'manual'")
+        if dice not in ("software", "manual"):
+            raise FatalError(f"game.dice: unknown value {dice!r}; use 'software' or 'manual'")
+        self.bot_rolls = dice == "software"
+        self.die_max: int = cfg["game"]["die_max"]
+        self.rng = random.SystemRandom()  # кубики бота; тести підставляють random.Random(seed)
         self.ctx = TurnContext(state=GameState(board))
         self.tree = py_trees.trees.BehaviourTree(self.build_tree())
 
@@ -145,9 +162,26 @@ class Orchestrator:
                 log.debug(f"tree:\n{shown}")
             time.sleep(self.tick_period_s)
         self.tree.root.stop(Status.INVALID)
+        if self.ctx.in_turn:  # гру завершили посеред ходу (EndGame): рука з дошки
+            self.home_or_report()
+            self.ctx.in_turn = False
         self.drop_arm_actions()
-        self.status(step="game over", waiting_for=None)
-        log.info(f"Orchestrator: game over, scores {self._scores()}")
+        self.status(
+            step="game over",
+            waiting_for=WaitingFor.NEW_GAME,
+            game_over=True,
+            winner=self.ctx.winner,
+            phase=None,
+            day_again=False,
+            stuck_on=None,
+            notice=None,
+            battle=None,
+            cards_left=None,
+            # error лишається: збій руки при завершенні має бути видно (home_or_report);
+            # переможець лишає своє повідомлення («bot reached 30 VP»), інакше стан чистий
+            **({} if self.ctx.winner else {"message": ""}),
+        )
+        log.info(f"Orchestrator: game over, winner {self.ctx.winner}, scores {self._scores()}")
 
     def build_tree(self) -> py_trees.behaviour.Behaviour:
         def retry(step: Step) -> RetryOrAskHuman:
@@ -173,6 +207,7 @@ class Orchestrator:
                 retry(ScanBoard(self)),
                 NobodyWon(self),
                 retry(Birdsong(self)),
+                AnnounceBirdsong(self),
                 RepeatDay(self, day),
                 retry(Evening(self)),
                 retry(FinishTurn(self)),
@@ -289,7 +324,7 @@ class Orchestrator:
             log.info(f"score +{points} ({reason}): {scores[BOT]}")
             if scores[BOT] >= self.win_points:
                 log.info(f"bot reached {scores[BOT]} VP: game over")
-                self.ctx.game_over = True
+                self.ctx.game_over, self.ctx.winner = True, BOT
                 self.status(message=f"bot reached {scores[BOT]} VP: game over")
 
         return ArmAction(self.planner.score(old, old + points), apply)
@@ -427,6 +462,8 @@ class ReadSignals(Step):
                         ctx.turn_requested = True
                 case EndGame():
                     ctx.game_over = True
+                case NewGame():  # сервер приймає його лише після кінця гри
+                    log.info("new game: ignored, this game is not over")
                 case CardGiven():
                     ctx.cards_given += 1
                 case OrderCardRevealed(card=card):
@@ -472,10 +509,17 @@ class StartTurn(Step):
     def step(self) -> Status:
         ctx = self.o.ctx
         ctx.in_turn, ctx.resume, ctx.error = True, False, None
-        ctx.cards_used, ctx.card = 0, None
+        ctx.cards_used, ctx.card, ctx.rolled = 0, None, None
+        ctx.birdsong, ctx.notice_until = None, None
         ctx.done.clear()
         log.info("=== bot turn ===")
-        self.o.status(step="birdsong: scanning the board", waiting_for=None, message="", error=None)
+        self.o.status(
+            step="birdsong: scanning the board",
+            phase=Phase.BIRDSONG,
+            waiting_for=None,
+            message="",
+            error=None,
+        )
         return Status.SUCCESS
 
 
@@ -491,11 +535,13 @@ class ScanBoard(Step):
 
 class NobodyWon(Step):
     def step(self) -> Status:
-        winners = [f.value for f, s in self.o.ctx.state.scores.items() if s >= self.o.win_points]
+        scores = self.o.ctx.state.scores
+        winners = [f for f, s in scores.items() if s >= self.o.win_points]
         if not winners:
             return Status.SUCCESS
-        log.info(f"{', '.join(winners)} reached {self.o.win_points} VP")
+        log.info(f"{', '.join(f.value for f in winners)} reached {self.o.win_points} VP")
         self.o.ctx.game_over = True
+        self.o.ctx.winner = max(winners, key=lambda f: scores[f])
         return Status.FAILURE
 
 
@@ -504,8 +550,26 @@ class Birdsong(Step):
         if "birdsong" not in self.o.ctx.done:
             score = bot.birdsong(self.o.ctx.state, **self.o.game["birdsong"])
             self.o.ctx.arm_actions.append(self.o.score_action(score.points, score.reason))
+            self.o.ctx.birdsong = score
             self.o.ctx.done.add("birdsong")
         self.o.run_arm_actions()
+        return Status.SUCCESS
+
+
+class AnnounceBirdsong(Step):
+    """Пауза після Світанку: застосунок показує, скільки ПО бот собі нарахував, і лише тоді День."""
+
+    def step(self) -> Status:
+        ctx = self.o.ctx
+        if ctx.notice_until is None:
+            score = ctx.birdsong or Score(0, "")
+            notice = Notice("birdsong", score.points, score.clearings, self.o.notice_s)
+            self.o.status(step="birdsong: scored", waiting_for=None, notice=notice)
+            ctx.notice_until = time.monotonic() + self.o.notice_s
+        if time.monotonic() < ctx.notice_until:
+            return Status.RUNNING
+        ctx.notice_until = None
+        self.o.status(notice=None)
         return Status.SUCCESS
 
 
@@ -513,7 +577,19 @@ class WaitOrderCard(Step):
     def step(self) -> Status:
         ctx = self.o.ctx
         if not ctx.order_cards:
-            self.o.wait_for(WaitingFor.ORDER_CARD, "daylight: reveal the left order card")
+            again = ctx.cards_used > 0  # RepeatDay: попередня карта без вартості крафту
+            step = (
+                "daylight: no craft cost, reveal the next order card"
+                if again
+                else "daylight: reveal the left order card"
+            )
+            self.o.wait_for(
+                WaitingFor.ORDER_CARD,
+                step,
+                phase=Phase.DAYLIGHT,
+                day_again=again,
+                cards_left=self.o.schedule_size - ctx.cards_used,
+            )
             return Status.RUNNING
         ctx.card = ctx.order_cards.pop(0)
         ctx.cards_used += 1
@@ -522,7 +598,7 @@ class WaitOrderCard(Step):
         log.info(
             f"order card: {ctx.card.suit.value}, craft {[s.value for s in ctx.card.craft_cost]}"
         )
-        self.o.status(step="daylight", waiting_for=None)
+        self.o.status(step="daylight", waiting_for=None, day_again=False, cards_left=None)
         return Status.SUCCESS
 
 
@@ -538,8 +614,12 @@ class Battles(Step):
         while ctx.battle_index < len(ctx.battles):
             battle = ctx.battles[ctx.battle_index]
             if not ctx.dice:
+                if o.bot_rolls and ctx.rolled is None:
+                    ctx.rolled = (o.rng.randint(0, o.die_max), o.rng.randint(0, o.die_max))
+                    log.info(f"battle in clearing {battle.clearing}: the bot rolled {ctx.rolled}")
                 where = f"battle in clearing {battle.clearing} vs {battle.defender.value}"
-                o.wait_for(WaitingFor.DICE, f"{where}: roll the dice")
+                info = BattleInfo(battle.clearing, battle.defender, ctx.rolled)
+                o.wait_for(WaitingFor.DICE, f"{where}: roll the dice", battle=info)
                 return Status.RUNNING
             dice = ctx.dice[0]
             result = bot.resolve_battle(
@@ -547,13 +627,14 @@ class Battles(Step):
             )
             ctx.arm_actions.append(o.losses_action(battle, result))
             ctx.dice.pop(0)
+            ctx.rolled = None
             log.info(f"battle in clearing {battle.clearing}: {result}")
             hits = result.defender_hits
             message = f"{battle.defender.value}: remove {hits} in clearing {battle.clearing}"
             if result.keep_lost:
                 message += "; remove the Keep"  # тимчасово: AUT-8
             ctx.removals.append(message)
-            o.status(step="daylight: battle", waiting_for=None)
+            o.status(step="daylight: battle", waiting_for=None, battle=None)
             ctx.battle_index += 1
             o.run_arm_actions()
         return Status.SUCCESS
@@ -639,7 +720,11 @@ class Evening(Step):
         in_schedule = max(self.o.schedule_size - self.o.ctx.cards_used, 0)
         draw = bot.evening(in_schedule, **self.o.game["evening"])
         log.info(f"evening: draw {draw} order cards")  # добирають люди: AUT-9
-        self.o.status(step="evening", message=f"draw {draw} order cards into the Schedule")
+        self.o.status(
+            step="evening",
+            phase=Phase.EVENING,
+            message=f"draw {draw} order cards into the Schedule",
+        )
         return Status.SUCCESS
 
 
@@ -651,6 +736,7 @@ class FinishTurn(Step):
         self.o.arm.home()
         self.o.ctx.in_turn = self.o.ctx.turn_requested = False
         log.info(f"=== bot turn done, score {self.o.ctx.state.scores.get(BOT, 0)} ===")
+        self.o.status(phase=None)
         self.o.wait_for(WaitingFor.YOUR_TURN, "idle")
         return Status.SUCCESS
 
@@ -664,6 +750,7 @@ class AbortTurn(Step):
         self.o.home_or_report()
         self.o.drop_arm_actions()
         self.o.ctx.in_turn = self.o.ctx.turn_requested = False
+        self.o.status(phase=None, notice=None, battle=None, day_again=False, cards_left=None)
         if not self.o.ctx.game_over:
             log.error(f"bot turn aborted: {self.o.ctx.error}")
             self.o.wait_for(WaitingFor.YOUR_TURN, "turn aborted", error=self.o.ctx.error)
@@ -704,7 +791,7 @@ class RetryOrAskHuman(py_trees.decorators.Decorator):
                 return
             log.info(f"{self.decorated.name}: resumed by the operator")
             self.o.ctx.resume, self.waiting, self.failures = False, False, 0
-            self.o.status(waiting_for=None, error=None)
+            self.o.status(waiting_for=None, error=None, stuck_on=None)
         yield from super().tick()
 
     def update(self) -> Status:
@@ -718,10 +805,32 @@ class RetryOrAskHuman(py_trees.decorators.Decorator):
         self.o.home_or_report()
         self.o.ctx.resume, self.waiting = False, True
         self.o.wait_for(
-            WaitingFor.YOUR_TURN, f"needs help: {self.decorated.name}", error=self.o.ctx.error
+            WaitingFor.YOUR_TURN,
+            f"needs help: {self.decorated.name}",
+            error=self.o.ctx.error,
+            stuck_on=self.decorated.name,
         )
         return Status.RUNNING
 
     def terminate(self, new_status: Status) -> None:
         if new_status != Status.RUNNING:
             self.failures, self.waiting = 0, False
+
+
+def wait_for_new_game(server: OperatorServer, poll_s: float, timeout_s: float | None) -> bool:
+    """Після кінця гри: чекати «Play again» (NewGame). Інші сигнали відкидаються.
+
+    True — почати нову партію; False — минув timeout_s (None: чекати вічно, вийти можна Ctrl+C).
+    """
+    deadline = None if timeout_s is None else time.monotonic() + timeout_s
+    while deadline is None or time.monotonic() < deadline:
+        signal = server.next_signal()
+        if isinstance(signal, NewGame):
+            log.info("=== new game ===")
+            server.reset_status()  # нова партія: рахунок, переможець, повідомлення з нуля
+            return True
+        if signal is None:
+            time.sleep(poll_s)
+        else:
+            log.info(f"game over, ignored: {signal}")
+    return False

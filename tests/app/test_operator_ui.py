@@ -136,7 +136,7 @@ def test_card_given_keeps_waiting_for_your_turn():
 
 
 def test_normal_order_card_accepted():
-    card = OrderCard(Suit.BIRD, (Suit.MOUSE, Suit.ANY))
+    card = OrderCard(Suit.BIRD, (Suit.MOUSE, Suit.MOUSE))
     s = server(WaitingFor.ORDER_CARD)
     s.order_card(card)
     assert s.next_signal() == OrderCardRevealed(card)

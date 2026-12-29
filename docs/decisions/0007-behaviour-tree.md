@@ -88,6 +88,7 @@ flowchart TD
     nobodyWon(["NobodyWon?"]):::condition
     retryBirdsong{"↻ N"}:::decorator
     birdsong["Birdsong"]:::action
+    announce["AnnounceBirdsong"]:::action
     repeatDay{"↺ day"}:::decorator
     day["▸ День<br/><small>day</small>"]:::subtree
     retryEvening{"↻ N"}:::decorator
@@ -99,6 +100,7 @@ flowchart TD
     steps --- retryScan
     steps --- nobodyWon
     steps --- retryBirdsong
+    steps --- announce
     steps --- repeatDay
     steps --- retryEvening
     steps --- retryFinish
@@ -119,6 +121,8 @@ flowchart TD
   `orchestrator.step_retries` повторів, потім рука в home, статус «потрібна допомога» і `RUNNING`, доки людина не
   натисне «Хід бота». Тоді той самий крок іде знову.
 - `NobodyWon?` — умова: `FAILURE`, якщо хтось має `game.win_points` ПО (тоді й кінець гри).
+- `AnnounceBirdsong` — пауза `orchestrator.notice_s` після Світанку: застосунок показує, скільки ПО бот нарахував;
+  `RUNNING`, поки час не мине.
 - `↺ day` (`RepeatDay`) — День ще раз з наступною картою, поки в Розкладі є карти.
 - Світанок і Вечір — по одному вузлу: у них немає чекання людини. `FinishTurn` завершує хід лише після того, як рука
   дійшла в home; інакше повтори й людина, а не новий хід. День розписаний по кроках, бо
@@ -162,7 +166,8 @@ flowchart TD
 
 - `WaitOrderCard` — чекає карту наказу: людина відкриває ліву карту Розкладу й вводить у застосунку її масть і
   вартість крафту (тимчасово; згодом рука з камерою). Поки карти немає — `RUNNING`.
-- `Battles` — по черзі кожен бій: `RUNNING`, поки людина не введе кубики; втрати бота прибирає рука.
+- `Battles` — по черзі кожен бій: `RUNNING`, поки не прийде кидок (кидок бота, підтверджений у застосунку, або
+  введений людьми, `game.dice`); втрати бота прибирає рука.
 - `WaitLossesRemoved` — після боїв рука в home, у статусі — що зняти кожній фракції людей; `RUNNING`, поки люди не
   натиснуть «Хід бота». Без боїв — одразу `SUCCESS`.
 - `Rescan` — огляд лише галявин боїв (втрати людей прибирають люди).
