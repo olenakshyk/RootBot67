@@ -108,7 +108,9 @@ supply:
   slots_mm: []
 
 game:
-  dice: manual               # manual: the operator enters each roll in the app | automated: the robot throws real dice (planned)
+  # software: the bot rolls, the app shows the roll | manual: the operator enters each roll in the app |
+  # automated: the robot throws real dice (planned)
+  dice: software
   win_points: 30             # whoever reaches this many VP wins at once: the bot when its VP land, the humans at the start of a bot turn
   die_max: 3                 # highest value on a battle die (dice are 0..3)
   birdsong:
@@ -120,8 +122,12 @@ game:
     total_warriors: 25       # all bot warriors; supply = this minus warriors on the map
   evening:
     schedule_size: 5         # draw order cards until the Schedule of Orders has this many
-  traits:
-    card_given_points: 1     # Poor Manual Dexterity: VP when a player would give the bot a card
+  battle:
+    points_per_building: 1   # VP for each enemy building or token the bot removes in battle
+  bonus_points:              # VP between turns, by the operator's signal (POST /signals/bonus-score); every reason is required
+    card_given: 1            # Poor Manual Dexterity: a player would give the bot a card
+    brutal_tactics: 1        # Brutal Tactics: a player attacking the bot deals the extra hit
+    stand_and_deliver: 1     # Stand and Deliver!: a player takes a card "from the bot" (top of the deck)
 
 logging:
   level: info                # debug | info | warning
@@ -130,12 +136,14 @@ logging:
 orchestrator:
   tick_period_s: 0.1         # how often the Behaviour Tree is ticked
   step_retries: 3            # a failed turn step is repeated this many times, then the bot waits for a human
-  card_given_delay_s: 4      # after "card given" the arm waits this long before moving the score token
+  bonus_score_delay_s: 4     # after a bonus score signal the arm waits this long before moving the score token
+  new_game_wait_s: null      # after game over, wait this long for "Play again"; null -> until Ctrl+C
+  notice_s: 4                # the app shows the bot's Birdsong notice (VP scored) this long before Daylight
 
 operator_server:            # HTTP API for the operator app (app/operator_api.py, ADR 0006)
   host: 0.0.0.0              # all interfaces: the app runs on a phone/tablet in the same Wi-Fi
   port: 8000                 # 0 -> any free port (tests)
-  cors_origins: ["*"]        # web pages allowed to call the API from a browser; [] -> none
+  cors_origins: []           # other web pages allowed to call the API; [] -> none (the app comes from this server)
   start_timeout_s: 5         # wait this long for the server to listen, then retry (startup.retries)
 
 startup:

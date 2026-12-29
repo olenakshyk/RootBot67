@@ -4,6 +4,10 @@
 
 Обробники лише викликають методи OperatorServer: сигнали йдуть у його чергу, стан читається
 з current_state(). Самі обробники нічого не знають про game, vision, robot (NFR-S3).
+Той самий сервер роздає й сам застосунок (static/, Preact + htm без збірки) за адресою «/».
+Довідники для застосунку (масті, вартості крафту, фракції) — GET /meta, щоб сторінка не
+повторювала їх у JS. Схема API зафіксована в docs/api/openapi.json (оновлення:
+scripts/export_openapi.py; тест порівнює знімок із поточною схемою).
 
 start_operator_api() запускає uvicorn у фоновому потоці (daemon), Orchestrator лишається
 в головному. Хост, порт і дозволені джерела (CORS) — у config/default.yaml -> operator_server.
@@ -15,18 +19,37 @@ import logging
 import threading
 import time
 from http import HTTPStatus
+from pathlib import Path
+from typing import Literal
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field, StrictBool
 
-from rootbot.app.operator_ui import InvalidSignal, OperatorServer, SignalRejected
+from rootbot.app.operator_ui import (
+    InvalidSignal,
+    OperatorServer,
+    Phase,
+    SignalRejected,
+    WaitingFor,
+)
 from rootbot.common.errors import TemporaryError
-from rootbot.common.types import OrderCard, Suit
+from rootbot.common.types import (
+    CARD_SUITS,
+    CRAFT_SUITS,
+    MAX_CRAFT_COST,
+    BonusReason,
+    Faction,
+    OrderCard,
+    Suit,
+)
 
 log = logging.getLogger(__name__)
+
+STATIC_DIR = Path(__file__).parent / "static"  # застосунок оператора
 
 
 class OrderCardIn(BaseModel):
@@ -37,14 +60,52 @@ class OrderCardIn(BaseModel):
 class DiceIn(BaseModel):
     rolls: tuple[int, int]
     vagabond_swords: int | None = Field(default=None, ge=0)
+    armorers: StrictBool = False  # захисник скинув Armorers
+    sappers: StrictBool = False  # захисник скинув Sappers
+
+
+class BonusIn(BaseModel):
+    reason: BonusReason  # за що ПО; скільки — game.bonus_points
+
+
+class BattleOut(BaseModel):
+    clearing: int
+    defender: Faction
+    rolls: tuple[int, int] | None  # кидок бота (game.dice: software); None — кидок вводить людина
+
+
+class NoticeOut(BaseModel):
+    kind: Literal["birdsong"]
+    points: int
+    clearings: list[int]
+    seconds: float  # скільки показувати, перш ніж бот піде далі
 
 
 class StateOut(BaseModel):
-    step: str
-    waiting_for: str | None
+    step: str  # підпис для людини; застосунок його не розбирає
+    waiting_for: WaitingFor | None
     scores: dict[str, int]  # фракція (Faction.value) -> ПО
     message: str
     error: str | None
+    phase: Phase | None  # фаза ходу бота; None — не його хід
+    day_again: bool  # День заново: попередня карта була без вартості крафту
+    stuck_on: str | None  # крок, який людина має доробити руками (вузол дерева)
+    game_over: bool
+    battle: BattleOut | None  # бій, для якого чекаємо кубики
+    winner: Faction | None  # хто набрав win_points
+    notice: NoticeOut | None  # повідомлення бота людям
+    cards_left: int | None  # карт Розкладу ще не відкрито (поки чекаємо карту наказу)
+
+
+class MetaOut(BaseModel):
+    """Довідники для застосунку: у JS лишаються лише назви, кольори й значки."""
+
+    suits: list[Suit]  # масті карти наказу
+    craft_symbols: list[Suit]  # символи вартості крафту
+    max_craft_cost: int  # найбільше символів у вартості крафту
+    factions: list[Faction]
+    bonus_reasons: list[BonusReason]  # за що оператор може дати боту ПО між ходами
+    die_max: int  # кубик бою: 0..die_max
 
 
 def create_app(server: OperatorServer, cors_origins: list[str] | None = None) -> FastAPI:
@@ -75,21 +136,28 @@ def create_app(server: OperatorServer, cors_origins: list[str] | None = None) ->
     def end_game() -> None:
         server.end_game()
 
-    @app.post("/signals/card-given", status_code=accepted)
-    def card_given() -> None:
-        server.card_given()
+    @app.post("/signals/new-game", status_code=accepted)
+    def new_game() -> None:
+        server.new_game()
+
+    @app.post("/signals/bonus-score", status_code=accepted)
+    def bonus_score(bonus: BonusIn) -> None:
+        server.bonus_score(bonus.reason)
 
     @app.post("/signals/order-card", status_code=accepted)
     def order_card(card: OrderCardIn) -> None:
         try:
-            order = OrderCard(card.suit, tuple(card.craft_cost))  # перевіряє масті сам
+            # масті й те, що така вартість крафту є в колоді, перевіряє сам OrderCard
+            order = OrderCard(card.suit, tuple(card.craft_cost))
         except ValueError as e:
             raise HTTPException(HTTPStatus.UNPROCESSABLE_ENTITY, str(e)) from e
         server.order_card(order)
 
     @app.post("/signals/dice", status_code=accepted)
     def dice(roll: DiceIn) -> None:
-        server.dice_rolled(roll.rolls, roll.vagabond_swords)
+        server.dice_rolled(
+            roll.rolls, roll.vagabond_swords, armorers=roll.armorers, sappers=roll.sappers
+        )
 
     @app.get("/state")
     def state() -> StateOut:
@@ -100,8 +168,42 @@ def create_app(server: OperatorServer, cors_origins: list[str] | None = None) ->
             scores={faction.value: points for faction, points in now.scores.items()},
             message=now.message,
             error=now.error,
+            phase=now.phase,
+            day_again=now.day_again,
+            stuck_on=now.stuck_on,
+            game_over=now.game_over,
+            battle=BattleOut(
+                clearing=now.battle.clearing,
+                defender=now.battle.defender,
+                rolls=now.battle.rolls,
+            )
+            if now.battle
+            else None,
+            winner=now.winner,
+            notice=NoticeOut(
+                kind=now.notice.kind,
+                points=now.notice.points,
+                clearings=list(now.notice.clearings),
+                seconds=now.notice.seconds,
+            )
+            if now.notice
+            else None,
+            cards_left=now.cards_left,
         )
 
+    @app.get("/meta")
+    def meta() -> MetaOut:
+        return MetaOut(
+            suits=list(CARD_SUITS),
+            craft_symbols=list(CRAFT_SUITS),
+            max_craft_cost=MAX_CRAFT_COST,
+            factions=list(Faction),
+            bonus_reasons=list(BonusReason),
+            die_max=server.die_max,
+        )
+
+    # останнім: шляхи API вище мають перевагу над файлами
+    app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="app")
     return app
 
 
