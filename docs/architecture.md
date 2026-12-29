@@ -65,11 +65,11 @@ flowchart TB
   рухає. Вимоги: [requirements/orchestrator.md](requirements/orchestrator.md). Код: [`app/orchestrator.py`](../src/rootbot/app/orchestrator.py).
 - **`MovePlanner`** — дії бота → конкретні переміщення: яких котів узяти й куди поставити (вільне місце в колі галявини шукає сам), жетон рахунку.
   Код: [`app/move_planner.py`](../src/rootbot/app/move_planner.py).
-- **`OperatorServer`** — зв'язок із застосунком оператора: приймає сигнали й віддає поточний стан бота. Приймає лише
-  сигнал, якого бот чекає зараз (`WaitingFor`), і «Кінець гри» будь-коли. Сигнали — через `queue.Queue`, стан —
-  спільний об'єкт під `threading.Lock` ([ADR 0006](decisions/0006-operator-app.md)). Зараз це частина тієї самої
-  програми; HTTP-сервер у фоновому потоці — заплановано. Вимоги й методи: [requirements/operator-server.md](requirements/operator-server.md).
-  Код: [`app/operator_ui.py`](../src/rootbot/app/operator_ui.py).
+- **`OperatorServer`** — зв'язок із застосунком оператора: приймає сигнали й віддає поточний стан бота через HTTP API
+  (FastAPI + uvicorn у фоновому потоці тієї самої програми, хост і порт у `config/default.yaml` → `operator_server`).
+  Приймає лише сигнал, якого бот чекає зараз (`WaitingFor`), і «Кінець гри» будь-коли. Сигнали — через `queue.Queue`, стан — спільний об'єкт під `threading.Lock`
+  ([ADR 0006](decisions/0006-operator-app.md)). Вимоги, методи й шляхи HTTP: [requirements/operator-server.md](requirements/operator-server.md).
+  Код: [`app/operator_ui.py`](../src/rootbot/app/operator_ui.py), [`app/operator_api.py`](../src/rootbot/app/operator_api.py).
 
 ### game — правила бота: стан дошки + карта наказу → дії
 
@@ -89,7 +89,7 @@ flowchart TB
 - **`camera`** — кадри для огляду: `FolderCamera` читає їх з теки на диску (`camera.source: folder`); камера RealSense — заплановано. Код: [`vision/camera.py`](../src/rootbot/vision/camera.py).
 - **`observation`** — `BoardObservation` — що `vision` повертає в `app`: кількості фігурок по галявинах (`pieces`), де стоїть кожна фігурка по фракціях (`positions`), усі зайняті точки разом із Keep (`occupied`), галявина Keep (`keep_clearing`), ПО з доріжки рахунку (`scores`, читання маркерів — заплановано), впевненість (`confidence`). Код: [`vision/observation.py`](../src/rootbot/vision/observation.py).
 
-Детектор фігурок навчається окремо в [`ml/`](ml.md) *(з'явиться з ML-PR)*; до програми доходять лише ваги в `models/`.
+Детектор фігурок навчається окремо в [`ml/`](ml.md); до програми доходять лише ваги в `models/`.
 
 ### robot — рука: огляд і перенесення фігурок
 
@@ -150,7 +150,7 @@ sequenceDiagram
 | --- | --- |
 | Системи координат, калібрування камери на руці | [calibration.md](calibration.md) |
 | Конфігурація (`config/`) | [config/default.yaml](../config/default.yaml) — коментарі біля кожного параметра |
-| ML: датасети й навчання детектора | [ml.md](ml.md) *(з'явиться з ML-PR)*, [ADR 0004](decisions/0004-ml-pipeline.md) *(з'явиться з ML-PR)* |
+| ML: датасети й навчання детектора | [ml.md](ml.md), [ADR 0004](decisions/0004-ml-pipeline.md) |
 | Вимоги до компонентів (FR / NFR) | [requirements/](requirements/) |
 | Що зараз робить людина, а згодом робот | [autonomy.md](autonomy.md) |
 | Рішення й чому так | [decisions/](decisions/) |
