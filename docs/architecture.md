@@ -135,7 +135,7 @@ sequenceDiagram
         App->>Game: наступний крок (актуальний стан)
         Game-->>App: дія
         opt Бій
-            App->>Op: кинути кубики, скільки випало
+            App->>Op: кубики (кидає бот, застосунок показує, Op лише натискає)
             App->>Game: resolve_battle
             Game-->>App: BattleResult
             App->>Rob: зняти втрати бота, home

@@ -1,7 +1,7 @@
 import pytest
 
 from rootbot.app.operator_ui import (
-    CardGiven,
+    BonusScore,
     DiceRolled,
     EndGame,
     OperatorServer,
@@ -10,7 +10,9 @@ from rootbot.app.operator_ui import (
     WaitingFor,
     YourTurn,
 )
-from rootbot.common.types import Faction, OrderCard, Suit
+from rootbot.common.types import BonusReason, Faction, OrderCard, Suit
+
+CARD_GIVEN = BonusReason.CARD_GIVEN
 
 CARD = OrderCard(Suit.FOX, ())
 DIE_MAX = 3
@@ -26,12 +28,12 @@ def server(waiting_for):
 
 SENDERS = {
     "YourTurn": lambda s: s.your_turn(),
-    "CardGiven": lambda s: s.card_given(),
+    "BonusScore": lambda s: s.bonus_score(CARD_GIVEN),
     "OrderCardRevealed": lambda s: s.order_card(CARD),
     "DiceRolled": lambda s: s.dice_rolled((1, 2)),
 }
 ACCEPTED = {
-    WaitingFor.YOUR_TURN: {"YourTurn", "CardGiven"},
+    WaitingFor.YOUR_TURN: {"YourTurn", "BonusScore"},
     WaitingFor.ORDER_CARD: {"OrderCardRevealed"},
     WaitingFor.DICE: {"DiceRolled"},
 }
@@ -54,8 +56,8 @@ def test_your_turn_accepted_while_waiting_for_your_turn():
 
 def test_card_given_accepted_while_waiting_for_your_turn():
     s = server(WaitingFor.YOUR_TURN)
-    s.card_given()
-    assert s.next_signal() == CardGiven()
+    s.bonus_score(CARD_GIVEN)
+    assert s.next_signal() == BonusScore(CARD_GIVEN)
 
 
 def test_order_card_accepted_while_waiting_for_order_card():
@@ -92,8 +94,8 @@ def test_unexpected_signal_rejected(waiting_for, name):
 
 def test_card_given_rejected_while_waiting_for_dice():
     s = server(WaitingFor.DICE)
-    with pytest.raises(SignalRejected, match="CardGiven.*DICE"):
-        s.card_given()
+    with pytest.raises(SignalRejected, match="BonusScore.*DICE"):
+        s.bonus_score(CARD_GIVEN)
     assert s.next_signal() is None
     assert s.current_state().waiting_for == WaitingFor.DICE
 
@@ -126,17 +128,17 @@ def test_answer_clears_waiting_for(waiting_for, send):
 
 def test_card_given_keeps_waiting_for_your_turn():
     s = server(WaitingFor.YOUR_TURN)
-    s.card_given()
-    s.card_given()
+    s.bonus_score(CARD_GIVEN)
+    s.bonus_score(CARD_GIVEN)
     assert s.current_state().waiting_for == WaitingFor.YOUR_TURN
-    assert [s.next_signal(), s.next_signal()] == [CardGiven(), CardGiven()]
+    assert [s.next_signal(), s.next_signal()] == [BonusScore(CARD_GIVEN), BonusScore(CARD_GIVEN)]
 
 
 # --- перевірка карти наказу ---
 
 
 def test_normal_order_card_accepted():
-    card = OrderCard(Suit.BIRD, (Suit.MOUSE, Suit.ANY))
+    card = OrderCard(Suit.BIRD, (Suit.MOUSE, Suit.MOUSE))
     s = server(WaitingFor.ORDER_CARD)
     s.order_card(card)
     assert s.next_signal() == OrderCardRevealed(card)
