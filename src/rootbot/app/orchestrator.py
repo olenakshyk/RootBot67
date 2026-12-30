@@ -405,8 +405,9 @@ class Orchestrator:
                 raise GameOver()
 
     def arm_or_report(self, action: Callable[[], None]) -> None:
-        """arm.home (кінець гри) або arm.lift (чекаємо людину: у home не їхати, поки людина
-        поруч); збій руки програму не зупиняє: він у лозі й у статусі (error)."""
+        """arm.home (кінець гри), arm.lift (чекаємо людину: у home не їхати, поки людина поруч)
+        або arm.resume (людина дозволила продовжити); збій руки програму не зупиняє: він у лозі
+        й у статусі (error)."""
         name = action.__name__
         try:
             action()
@@ -819,7 +820,8 @@ class RepeatDay(py_trees.decorators.Decorator):
 
 class RetryOrAskHuman(py_trees.decorators.Decorator):
     """Невдалий крок: ще step_retries спроб, потім рука лише вгору (у home не їде, поки людина
-    поруч) і чекати «Хід бота» від людини."""
+    поруч) і чекати «Хід бота» від людини. Помилку контролера (напр. після зіткнення) стирає лише
+    цей сигнал (arm.resume), а не повтори: до нього біля руки може бути людина."""
 
     def __init__(self, o: Orchestrator, child: Step) -> None:
         super().__init__(name=f"retry ×{o.step_retries}, then ask human", child=child)
@@ -836,6 +838,8 @@ class RetryOrAskHuman(py_trees.decorators.Decorator):
             log.info(f"{self.decorated.name}: resumed by the operator")
             self.o.ctx.resume, self.waiting, self.failures = False, False, 0
             self.o.status(waiting_for=None, error=None, stuck_on=None)
+            self.o.arm_or_report(self.o.arm.resume)
+            self.o.arm_or_report(self.o.arm.lift)  # з помилкою контролера рука не піднялась
         yield from super().tick()
 
     def update(self) -> Status:
