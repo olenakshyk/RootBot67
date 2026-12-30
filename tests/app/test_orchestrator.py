@@ -60,6 +60,7 @@ class Fakes:
         self.helpless = False  # Scanner не має чим допомогти: на перегляди кадрів немає
         self.homes_to_fail = 0
         self.lifts_to_fail = 0
+        self.controller_error = False  # як у XArm: відхиляє рухи, доки не resume()
         self.board_poses: list = []  # що Orchestrator передав Scanner.set_board_pose
 
     # Arm (home тут без lift: що home спершу піднімає руку - справа самої руки, test_arm.py)
@@ -70,6 +71,8 @@ class Fakes:
         self.calls.append("home")
 
     def lift(self) -> None:
+        if self.controller_error:
+            raise RuntimeError("controller error 31")
         if self.lifts_to_fail:
             self.lifts_to_fail -= 1
             raise RuntimeError("arm stuck")
@@ -77,6 +80,10 @@ class Fakes:
 
     def stop(self) -> None:
         self.calls.append("stop")
+
+    def resume(self) -> None:
+        self.calls.append("resume")
+        self.controller_error = False
 
     # Scanner
     def scan(self, request=None):
@@ -108,6 +115,8 @@ class Fakes:
 
     # Manipulator
     def move(self, task) -> None:
+        if self.controller_error:
+            raise RuntimeError("controller error 31")
         if self.moves_to_fail:
             self.moves_to_fail -= 1
             raise RuntimeError("gripper missed")
@@ -649,6 +658,27 @@ def test_failed_step_only_lifts_the_arm_and_waits_for_human():
     server.your_turn()
     tick_until(o, lambda: not o.ctx.in_turn)
     assert fakes.calls[-1] == "home"  # кінець ходу: у home лише тепер
+
+
+def test_controller_error_is_cleared_only_after_the_operator_signal():
+    alone = obs({C(1): {BOT: PieceCounts(warriors=5)}})
+    o, fakes, server = make([alone])
+    tick_until(o, waiting(server, WaitingFor.YOUR_TURN))
+    server.your_turn()
+    tick_until(o, waiting(server, WaitingFor.ORDER_CARD))
+    fakes.controller_error = True
+    server.order_card(FOX_1)
+    tick_until(o, lambda: server.current_state().step.startswith("needs help"))
+    for _ in range(5):
+        o.tree.tick()
+    # ні повтори, ні очікування помилку не стирають, тож рука й не піднялась
+    assert "resume" not in fakes.calls and "lift" not in fakes.calls
+
+    server.your_turn()
+    tick_until(o, lambda: not o.ctx.in_turn)
+    assert fakes.calls.count("resume") == 1
+    after = fakes.calls[fakes.calls.index("resume") :]
+    assert after[1] == "lift"  # спершу вгору, щоб повтор кроку не зачепив дошку
 
 
 def test_failed_lift_when_asking_human_is_reported():
