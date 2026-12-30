@@ -54,7 +54,7 @@ from rootbot.app.operator_ui import (
     YourTurn,
 )
 from rootbot.common.errors import FatalError, TemporaryError
-from rootbot.common.types import BonusReason, ClearingId, Faction, OrderCard
+from rootbot.common.types import BonusReason, ClearingId, Faction, OrderCard, Pose
 from rootbot.game import marquise_bot as bot
 from rootbot.game.actions import Battle, BattleResult, Move, Recruit, Score
 from rootbot.game.board import Board
@@ -110,6 +110,9 @@ class TurnContext:
     notice_until: float | None = None  # time.monotonic(), до якого показується повідомлення
     restart_day: bool = False  # карта без вартості крафту (recruits -> None): День ще раз
     error: str | None = None
+    # поза дошки в системі основи з останнього огляду (BoardObservation.board_pose); None — той
+    # огляд її не оцінив, і рука фігурки не переносить (дошку могли зсунути)
+    board_in_base: Pose | None = None
 
 
 class Orchestrator:
@@ -293,6 +296,7 @@ class Orchestrator:
             self.scanner.set_board_pose(obs.board_pose)
         if recheck:
             log.warning(f"still unsure after {rechecks} rechecks: {recheck}")
+        self.ctx.board_in_base = obs.board_pose
         self.board_map.update(obs, request.clearings if request is not None else None)
         return obs
 
@@ -391,7 +395,7 @@ class Orchestrator:
             action = self.ctx.arm_actions[0]
             while action.tasks:
                 task = action.tasks[0]
-                self.manipulator.move(task)
+                self.manipulator.move(task, self.ctx.board_in_base)
                 source, target = self.planner.done(task)
                 self.board_map.move(task, source, target)
                 action.tasks.pop(0)

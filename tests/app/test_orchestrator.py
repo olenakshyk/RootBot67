@@ -18,7 +18,7 @@ from rootbot.app.operator_ui import (
     SignalRejected,
     WaitingFor,
 )
-from rootbot.app.orchestrator import AbortTurn, Orchestrator, wait_for_new_game
+from rootbot.app.orchestrator import AbortTurn, ArmAction, Orchestrator, wait_for_new_game
 from rootbot.common.errors import FatalError
 from rootbot.common.types import (
     BoardPoint,
@@ -35,7 +35,7 @@ from rootbot.config import load_config
 from rootbot.game.actions import Move
 from rootbot.game.board import load_board
 from rootbot.game.state import BOT
-from rootbot.robot.manipulator import SUPPLY
+from rootbot.robot.manipulator import SUPPLY, PieceMoveTask
 from rootbot.vision.observation import (
     BoardObservation,
     PiecePosition,
@@ -57,6 +57,7 @@ class Fakes:
         self.observations = observations
         self.missing: list = []  # що add_frames по черзі каже «ще не видно»; порожньо — видно все
         self.moves_to_fail = 0
+        self.move_board_poses: list = []  # поза дошки, з якою кликали кожен move
         self.helpless = False  # Scanner не має чим допомогти: на перегляди кадрів немає
         self.homes_to_fail = 0
         self.lifts_to_fail = 0
@@ -114,7 +115,8 @@ class Fakes:
         return self._next()
 
     # Manipulator
-    def move(self, task) -> None:
+    def move(self, task, board_in_base) -> None:
+        self.move_board_poses.append(board_in_base)
         if self.controller_error:
             raise RuntimeError("controller error 31")
         if self.moves_to_fail:
@@ -260,6 +262,20 @@ def test_full_turn_order():
     state = o.ctx.state
     assert state.counts(C(1), BOT).warriors == 4 and state.counts(C(2), BOT).warriors == 2
     assert not o.ctx.in_turn
+
+
+def test_arm_moves_get_the_board_pose_of_the_last_scan():
+    pose = Pose.from_xyz_rpy(400, 0, 20, 180, 0, 90)
+    o, fakes, _ = make([replace(obs({}), board_pose=pose), obs({})])
+    task = PieceMoveTask(BoardPoint(10, 20), BoardPoint(30, 40))
+    o.planner.done = lambda task: (None, None)  # цілі MovePlanner тут не потрібні
+    o.observe_board()
+    o.ctx.arm_actions = [ArmAction([task], lambda: None)]
+    o.run_arm_actions()
+    o.observe_board()  # цей огляд позу не оцінив: стару не беремо, дошку могли зсунути
+    o.ctx.arm_actions = [ArmAction([task], lambda: None)]
+    o.run_arm_actions()
+    assert fakes.move_board_poses == [pose, None]
 
 
 def test_bot_rolls_the_dice():
