@@ -8,8 +8,8 @@ Orchestrator.observe_board, MovePlanner, Manipulator.
 
 Після кожного перенесення - новий огляд: перенесення вдале, якщо камера бачить на цільовій
 галявині на одного воїна більше. Спершу мають пройти scripts/calibrate_hand_eye.py і
-check_board_pose.py. Швидкість - robot.debug_speed_mm_s. Після помилки руки чи Ctrl+C рука
-лишається, де стала, гріппер не відкривається. Рука біля аварійної кнопки.
+check_board_pose.py. Швидкість - robot.debug_speed_mm_s. У кінці рука їде в home; після помилки чи
+Ctrl+C лишається, де стала, гріппер не відкривається. Рука біля аварійної кнопки.
 """
 
 import argparse
@@ -71,6 +71,7 @@ def main() -> None:
         )
         try:
             move_back_and_forth(orchestrator, ClearingId(a.src), ClearingId(a.dst), a)
+            arm.home()
         except BaseException:
             arm.stop()  # Ctrl+C під час руху: контролер інакше доїде вже надіслану команду
             print("\nstopped: the arm stays where it is (move it by hand or in xArm Studio)")
