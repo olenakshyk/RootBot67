@@ -89,8 +89,10 @@ flowchart LR
 **Довжина інструмента.** Поза дошки дає справжню висоту дошки, а поза руки — висоту TCP. Якщо TCP offset у
 контролері нульовий, TCP — це фланець, і кінчики пальців нижчі за нього на `robot.tool_length_mm`:
 
-1. На пульті (`jog_phone.py`): інструмент униз, гріппер закрито, опустити кінчики пальців до дошки, Save, напр. `board_1`.
-2. `python scripts/check_board_pose.py --touch board_1` друкує `tool_length_mm` для `config/local.yaml`.
+1. На пульті (`jog_phone.py`): інструмент униз, гріппер закрито, опустити кінчики пальців до дошки в 2-3 різних
+   кутах, щоразу Save, напр. `board_1`, `board_2`, `board_3`.
+2. `python scripts/check_board_pose.py --touch board_1 board_2 board_3` друкує `tool_length_mm` для
+   `config/local.yaml` і розкид між дотиками. Більше ніж 2 мм — помиляється поза дошки: перевірити hand-eye (крок 3).
 
 **Галявини.** `python scripts/check_board_pose.py` оглядає дошку й пише, до яких галявин рука дістає. З
 `--hover --height 10` рука по черзі зависає на 10 мм над центрами всіх 12 галявин з `autumn.yaml`: мм дошки →

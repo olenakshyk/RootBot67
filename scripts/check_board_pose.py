@@ -5,22 +5,24 @@
 дістає. Далі:
 
     python scripts/check_board_pose.py                  # лише огляд і досяжність
-    python scripts/check_board_pose.py --touch board_1  # довжина інструмента з точки дотику
+    python scripts/check_board_pose.py --touch board_1 board_2 board_3  # довжина інструмента
     python scripts/check_board_pose.py --hover          # рука стає над центрами галявин
     python scripts/check_board_pose.py --hover 5 9 --height 10
 
---touch: точка, збережена в jog_phone.py, коли закриті кінчики пальців торкались дошки
-(інструмент вниз). Скрипт друкує robot.tool_length_mm для config/local.yaml.
+--touch: точки, збережені в jog_phone.py, коли закриті кінчики пальців торкались дошки
+(інструмент вниз), 2-3 у різних кутах. Скрипт друкує robot.tool_length_mm для config/local.yaml і
+розкид: великий розкид - похибка пози дошки, а не інструмента.
 --hover: гріппер закрито, пальці - як указка; кожен рух чекає Enter. Ціль - промах до 5 мм.
 
-Рухи ті самі, що в грі (ArmManipulator), на швидкості налагодження. Після помилки руки чи Ctrl+C
-рука лишається, де стала. Рука біля аварійної кнопки.
+Рухи ті самі, що в грі (ArmManipulator), на швидкості налагодження. У кінці рука їде в home; після
+помилки чи Ctrl+C лишається, де стала. Рука біля аварійної кнопки.
 """
 
 import argparse
 import logging
 from contextlib import closing
 from pathlib import Path
+from statistics import mean
 
 import yaml
 
@@ -31,8 +33,12 @@ from rootbot.robot.arm import BelowFloorError, UnreachableError, XArm, check_flo
 from rootbot.robot.gripper import create_gripper
 from rootbot.robot.manipulator import ArmManipulator, create_manipulator
 from rootbot.robot.scan import Scanner, create_scanner
-from rootbot.vision.board_detector import create_board_detector
-from rootbot.vision.board_pose import create_board_pose_estimator, get_final_pose_estimation
+from rootbot.vision.board_detector import BoardDetector, create_board_detector
+from rootbot.vision.board_pose import (
+    BoardPoseEstimator,
+    create_board_pose_estimator,
+    get_final_pose_estimation,
+)
 from rootbot.vision.camera import create_camera
 
 
@@ -41,13 +47,16 @@ def main() -> None:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     ap.add_argument("--config", type=Path, help="config file instead of config/default.yaml")
-    ap.add_argument("--touch", metavar="POINT", help="saved point where the fingertips touched")
+    ap.add_argument(
+        "--touch", nargs="+", metavar="POINT", help="saved points where the fingertips touched"
+    )
     ap.add_argument("--hover", nargs="*", type=int, metavar="CLEARING", help="none = all")
     ap.add_argument("--height", type=float, help="fingertips above the board, mm (heights_mm.safe)")
     a = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 
     cfg = load_config(a.config)
+    points = load_touch_points(a.touch, cfg) if a.touch else {}
     cfg["robot"]["speed_mm_s"] = cfg["robot"]["debug_speed_mm_s"]
     board = create_board(cfg)
     with (
@@ -58,34 +67,50 @@ def main() -> None:
         manipulator = create_manipulator(cfg, arm, gripper)
         if not isinstance(arm, XArm) or not isinstance(manipulator, ArmManipulator):
             raise SystemExit("robot.mock: true, set it to false for the real arm")
+        detector, estimator = create_board_detector(cfg), create_board_pose_estimator(cfg)
+        if estimator is None:
+            raise SystemExit("no camera calibration files: docs/calibration.md, steps 1 and 3")
+        scanner = create_scanner(cfg, arm, camera)
+        if not scanner.poses:
+            raise SystemExit("no scan pose library: run scripts/explore_scan_poses.py first")
         try:
-            board_in_base = find_board(cfg, create_scanner(cfg, arm, camera))
+            board_in_base = find_board(cfg, scanner, detector, estimator)
             describe(board_in_base, cfg)
-            if a.touch:
-                print_tool_length(a.touch, board_in_base, cfg)
-                return
-            reached = [
-                c for c in board.clearings if reaches(arm, manipulator, board, c, board_in_base)
-            ]
-            print(f"reached: {sorted(map(int, reached))} of {len(board.clearings)}")
-            if a.hover is not None:
-                wanted = [c for c in reached if not a.hover or int(c) in a.hover]
-                gripper.set_position(0.0)
-                hover(manipulator, board, wanted, a.height, board_in_base)
+            if points:
+                print_tool_length(points, board_in_base)
+            else:
+                reached = [
+                    c for c in board.clearings if reaches(arm, manipulator, board, c, board_in_base)
+                ]
+                print(f"reached: {sorted(map(int, reached))} of {len(board.clearings)}")
+                if a.hover is not None:
+                    skipped = sorted(set(a.hover) - set(map(int, reached)))
+                    if skipped:
+                        print(f"skipped, not reached or not on the map: {skipped}")
+                    wanted = [c for c in reached if not a.hover or int(c) in a.hover]
+                    gripper.set_position(0.0)
+                    hover(manipulator, board, wanted, a.height, board_in_base)
+            arm.home()
         except BaseException:
             arm.stop()  # Ctrl+C під час руху: контролер інакше доїде вже надіслану команду
             print("\nstopped: the arm stays where it is (move it by hand or in xArm Studio)")
             raise
 
 
-def find_board(cfg: dict, scanner: Scanner) -> Pose:
+def load_touch_points(names: list[str], cfg: dict) -> dict[str, list[float]]:
+    """Пози TCP збережених точок names (robot.jog.points_file)."""
+    path = ROOT / cfg["robot"]["jog"]["points_file"]
+    saved = yaml.safe_load(path.read_text(encoding="utf-8")) if path.exists() else {}
+    missing = [name for name in names if name not in saved]
+    if missing:
+        raise SystemExit(f"no points {missing} in {path}: saved are {list(saved)}")
+    return {name: saved[name]["tcp_pose"] for name in names}
+
+
+def find_board(
+    cfg: dict, scanner: Scanner, detector: BoardDetector, estimator: BoardPoseEstimator
+) -> Pose:
     """Поза дошки з усіх поз бібліотеки (розкид між кадрами - у лозі)."""
-    detector = create_board_detector(cfg)
-    estimator = create_board_pose_estimator(cfg)
-    if estimator is None:
-        raise SystemExit("no camera calibration files: docs/calibration.md, steps 1 and 3")
-    if not scanner.poses:
-        raise SystemExit("no scan pose library: run scripts/explore_scan_poses.py first")
     poses = []
     for scan_pose in scanner.poses:
         try:
@@ -125,22 +150,28 @@ def tool_length(touch_tcp: list[float], board_in_base: Pose) -> float:
     return float(z - board_z)
 
 
-def print_tool_length(name: str, board_in_base: Pose, cfg: dict) -> None:
-    path = ROOT / cfg["robot"]["jog"]["points_file"]
-    points = yaml.safe_load(path.read_text(encoding="utf-8")) if path.exists() else {}
-    if name not in points:
-        raise SystemExit(f"no point {name!r} in {path}: saved are {list(points)}")
-    length = tool_length(points[name]["tcp_pose"], board_in_base)
-    print(f"put into config/local.yaml -> robot:\n  tool_length_mm: {length:.1f}")
+def print_tool_length(points: dict[str, list[float]], board_in_base: Pose) -> None:
+    """Середня довжина за всіма дотиками; розкид показує похибку пози дошки (hand-eye)."""
+    lengths = {name: tool_length(tcp, board_in_base) for name, tcp in points.items()}
+    for name, length in lengths.items():
+        print(f"{name}: {length:.1f} mm")
+    if len(lengths) > 1:
+        spread = max(lengths.values()) - min(lengths.values())
+        print(
+            f"spread {spread:.1f} mm (more than 2 mm: check hand-eye, docs/calibration.md, step 3)"
+        )
+    else:
+        print("one point: an error of the board pose is not visible, touch 2-3 corners")
+    print(f"put into config/local.yaml -> robot:\n  tool_length_mm: {mean(lengths.values()):.1f}")
 
 
 def reaches(
     arm: XArm, manipulator: ArmManipulator, board: Board, clearing: ClearingId, board_in_base: Pose
 ) -> bool:
-    """Чи не нижче підлоги і чи є в контролера кути для безпечної висоти й висоти захвату над
-    центром галявини."""
+    """Чи не нижче підлоги і чи є в контролера кути для висот, на яких рука буває в грі (безпечна,
+    захват, відпускання), над центром галявини."""
     center = board[clearing].center
-    for height in (manipulator.s.safe_mm, manipulator.s.grasp_mm):
+    for height in (manipulator.s.safe_mm, manipulator.s.grasp_mm, manipulator.s.release_mm):
         pose = manipulator.pose_at(center, height, board_in_base)
         try:
             check_floor(pose, arm.floor_z_mm, "check")
