@@ -495,6 +495,18 @@ def test_battle_losses_by_hand_come_before_the_players_losses():
     assert removing(server)()
 
 
+def test_losses_by_hand_do_not_need_the_positions_of_the_cats():
+    """Камера порахувала котів, але не знає, де вони: людині це не потрібно, рука не оглядає."""
+    unseen = replace(BEFORE_BATTLE, positions={c: {} for c in BOARD.clearings})
+    o, fakes, server = start_battle([unseen, AFTER_BATTLE], supply_by_hand=True)
+    server.dice_rolled((3, 1))
+    tick_until(o, lambda: supply_move(server) is not None)
+    assert server.current_state().step == "daylight: take 1 bot warrior off clearing 1"
+    server.your_turn()
+    tick_until(o, removing(server))
+    assert "scan [1]" not in fakes.calls
+
+
 def test_failed_home_before_the_supply_request_does_not_ask_the_human_to_reach_in():
     o, fakes, server = make(
         [obs({C(1): {BOT: PieceCounts(warriors=5)}})],

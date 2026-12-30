@@ -23,8 +23,9 @@ update, вдале переміщення руки -> move. Після невд�
 Не знає її й після огляду — звичайний невдалий крок: повтори, потім людина (RetryOrAskHuman).
 
 Коти із запасу й у запас (orchestrator.supply_by_hand): поки рука цього не вміє (#30), їх переносить
-людина (AUT-13). Рука їде в home, крок чекає «Хід бота» (SupplyStep) і йде далі, ніби перенесла
-рука. Це не збій: повторів немає.
+людина (AUT-13). Рука їде в home, крок чекає «Хід бота» (SupplyStep) і йде далі. Це не збій:
+повторів немає. MovePlanner такого не планує: людині точні місця не потрібні, а де коти стали,
+покаже наступний огляд.
 
 Кубики бою (game.dice): software — кидає бот (кидок у BattleInfo.rolls, застосунок його показує й
 підтверджує); manual — кидок вводить людина в застосунку.
@@ -88,7 +89,7 @@ class ArmAction:
 
     tasks: list[PieceMoveTask]
     apply: Callable[[], None]
-    supply_move: SupplyMove | None = None  # tasks — коти із запасу чи в запас
+    supply_move: SupplyMove | None = None  # переносить людина, а не рука: tasks порожні
 
 
 @dataclass
@@ -386,8 +387,11 @@ class Orchestrator:
         def apply() -> None:
             state.add_warriors(recruit.clearing, recruit.count)
 
-        supply_move = SupplyMove(recruit.clearing, recruit.count, to_supply=False)
-        return ArmAction(self.planner.recruit(recruit), apply, supply_move)
+        if self.supply_by_hand:
+            return ArmAction(
+                [], apply, SupplyMove(recruit.clearing, recruit.count, to_supply=False)
+            )
+        return ArmAction(self.planner.recruit(recruit), apply)
 
     def losses_action(self, battle: Battle, result: BattleResult) -> ArmAction:
         """Втрати бота в бою — у запас, потім воїни (і Keep, якщо знятий) у GameState."""
@@ -398,24 +402,23 @@ class Orchestrator:
             if result.keep_lost:
                 state.keep_clearing = None
 
-        supply_move = SupplyMove(battle.clearing, lost, to_supply=True)
-        return ArmAction(self.planner.remove(battle.clearing, lost), apply, supply_move)
+        if self.supply_by_hand and lost:
+            return ArmAction([], apply, SupplyMove(battle.clearing, lost, to_supply=True))
+        return ArmAction(self.planner.remove(battle.clearing, lost), apply)
 
     def run_arm_actions(self) -> None:
         """Виконати дії з черги по черзі. Переміщення знімається з дії лише після успіху, тоді ж
         MovePlanner знімає ціль (done), а BoardMap переносить кота (move); коли всі переміщення
         дії вдалися — зміна даних (apply), і дія знімається з черги. Дія закінчила гру —
-        GameOver. Котів із запасу й у запас із supply_by_hand переносить людина:
-        WaitingForSupplyMove, поки вона не закінчила."""
+        GameOver. Дію із supply_move виконує людина: WaitingForSupplyMove, поки вона не
+        закінчила."""
         while self.ctx.arm_actions:
             action = self.ctx.arm_actions[0]
-            by_hand = self.supply_by_hand and action.supply_move is not None
-            if by_hand and action.tasks:
+            if action.supply_move is not None:
                 self.wait_supply_move(action.supply_move)
             while action.tasks:
                 task = action.tasks[0]
-                if not by_hand:
-                    self.manipulator.move(task, self.ctx.board_in_base)
+                self.manipulator.move(task, self.ctx.board_in_base)
                 source, target = self.planner.done(task)
                 self.board_map.move(task, source, target)
                 action.tasks.pop(0)
@@ -431,8 +434,9 @@ class Orchestrator:
         if not ctx.supply_asked:
             self.arm.home()
             ctx.resume, ctx.supply_asked = False, True
-            what = "take {} bot warriors off" if move.to_supply else "put {} bot warriors in"
-            step = f"daylight: {what.format(move.count)} clearing {move.clearing}"
+            warriors = "1 bot warrior" if move.count == 1 else f"{move.count} bot warriors"
+            what = f"take {warriors} off" if move.to_supply else f"put {warriors} in"
+            step = f"daylight: {what} clearing {move.clearing}"
             log.info(f"supply by hand: {step}")
             self.wait_for(WaitingFor.YOUR_TURN, step, supply_move=move)
         if not ctx.resume:
