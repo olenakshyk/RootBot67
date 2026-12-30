@@ -76,7 +76,7 @@ export function PlayersTurn({ sender }) {
   `;
 }
 
-// Після боїв (WaitLossesRemoved): рука прибрала втрати бота, люди знімають свої й продовжують хід.
+// Після боїв (WaitLossesRemoved): втрати бота вже прибрано, люди знімають свої й продовжують хід.
 // Що кому зняти — у state.message («For the players»).
 export function LossesRemoval({ sender }) {
   return html`
@@ -86,6 +86,35 @@ export function LossesRemoval({ sender }) {
       <${SendButton}
         class="go"
         label="Pieces removed, continue"
+        busyLabel="Continuing"
+        inflight=${sender.inflight}
+        busy=${sender.busy}
+        onClick=${() => !sender.busy && sender.send("your-turn")}
+      />
+      ${sender.error && html`<p class="send-error" role="alert">${sender.error}</p>`}
+    </div>
+  `;
+}
+
+// Поки рука не вміє брати котів із запасу (AUT-13): людина переносить їх замість неї (state.supply_move)
+export function SupplyByHand({ move, sender }) {
+  const warriors = move.count === 1 ? "1 bot warrior" : `${move.count} bot warriors`;
+  return html`
+    <div class="center">
+      <h3>
+        ${move.to_supply
+          ? `Take ${warriors} off clearing ${move.clearing}`
+          : `Put ${warriors} in clearing ${move.clearing}`}
+      </h3>
+      <p class="lead">
+        ${move.to_supply
+          ? "The bot lost them in battle: put them back in the bot's supply."
+          : "The bot is recruiting: take them from the bot's supply."}
+        ${" "}Take your hands off the board before you continue.
+      </p>
+      <${SendButton}
+        class="go"
+        label="Done, continue"
         busyLabel="Continuing"
         inflight=${sender.inflight}
         busy=${sender.busy}

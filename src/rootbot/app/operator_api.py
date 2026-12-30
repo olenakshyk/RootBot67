@@ -81,6 +81,12 @@ class NoticeOut(BaseModel):
     seconds: float  # скільки показувати, перш ніж бот піде далі
 
 
+class SupplyMoveOut(BaseModel):
+    clearing: int
+    count: int
+    to_supply: bool  # true — з галявини в запас, false — із запасу на галявину
+
+
 class StateOut(BaseModel):
     step: str  # підпис для людини; застосунок його не розбирає
     waiting_for: WaitingFor | None
@@ -95,6 +101,7 @@ class StateOut(BaseModel):
     winner: Faction | None  # хто набрав win_points
     notice: NoticeOut | None  # повідомлення бота людям
     cards_left: int | None  # карт Розкладу ще не відкрито (поки чекаємо карту наказу)
+    supply_move: SupplyMoveOut | None  # яких котів бота перенести людині замість руки
 
 
 class MetaOut(BaseModel):
@@ -189,6 +196,13 @@ def create_app(server: OperatorServer, cors_origins: list[str] | None = None) ->
             if now.notice
             else None,
             cards_left=now.cards_left,
+            supply_move=SupplyMoveOut(
+                clearing=now.supply_move.clearing,
+                count=now.supply_move.count,
+                to_supply=now.supply_move.to_supply,
+            )
+            if now.supply_move
+            else None,
         )
 
     @app.get("/meta")

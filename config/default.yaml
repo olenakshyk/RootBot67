@@ -225,6 +225,7 @@ logging:
 
 orchestrator:
   tick_period_s: 0.1         # how often the Behaviour Tree is ticked
+  supply_by_hand: true       # a human moves bot warriors from/to the supply when the app asks; false -> the arm (#30)
   step_retries: 3            # a failed turn step is repeated this many times, then the bot waits for a human
   bonus_score_delay_s: 4     # after a bonus score signal the arm waits this long before moving the score token
   new_game_wait_s: null      # after game over, wait this long for "Play again"; null -> until Ctrl+C

@@ -3,7 +3,7 @@
 Для роботи над інтерфейсом (#26). Замість Orchestrator симулятор відповідає на сигнали
 тими самими кроками й текстами, що й справжній, і проходить усі екрани по колу:
 «Хід бота» -> огляд дошки -> карта наказу -> кубики (кидає бот) -> люди знімають втрати -> рух,
-набір -> Вечір -> знову «Хід бота».
+набір (котів із запасу ставить людина) -> Вечір -> знову «Хід бота».
 Карта без вартості крафту: після набору бот просить наступну карту (День заново), а коли Розклад
 скінчився, іде до Вечора.
 З --fail набір один раз «ламається» й чекає допомоги (AUT-7), з --vagabond захищається Бродяга
@@ -34,6 +34,7 @@ from rootbot.app.operator_ui import (
     OperatorServer,
     OrderCardRevealed,
     Phase,
+    SupplyMove,
     WaitingFor,
     YourTurn,
 )
@@ -42,6 +43,7 @@ from rootbot.config import load_config
 
 POLL_S = 0.05
 BATTLE_CLEARING = ClearingId(3)
+RECRUIT = SupplyMove(ClearingId(5), 2, to_supply=False)
 
 
 def main() -> None:
@@ -86,8 +88,19 @@ def main() -> None:
     turn = {"cards_used": 0, "card": None, "losses": False}  # що вже було в цьому ході
 
     def recruit_then_next() -> None:
-        """Набір; карта без вартості крафту — День заново з наступною картою або Вечір."""
+        """Набір: котів ставить людина; карта без вартості крафту — набору немає."""
         step("daylight: recruit")
+        if turn["card"].craft_cost:
+            status(
+                step=f"daylight: put {RECRUIT.count} bot warriors in clearing {RECRUIT.clearing}",
+                waiting_for=WaitingFor.YOUR_TURN,
+                supply_move=RECRUIT,
+            )
+            return
+        next_card_or_evening()
+
+    def next_card_or_evening() -> None:
+        """Карта без вартості крафту — День заново з наступною картою; інакше Вечір."""
         if not turn["card"].craft_cost and turn["cards_used"] < schedule_size:
             status(
                 step="daylight: no craft cost, reveal the next order card",
@@ -129,6 +142,7 @@ def main() -> None:
             notice=None,
             battle=None,
             cards_left=None,
+            supply_move=None,
             message="",
             error=None,
         )
@@ -162,6 +176,9 @@ def main() -> None:
             elif isinstance(signal, YourTurn) and now.stuck_on:
                 status(waiting_for=None, error=None, stuck_on=None)  # людина допомогла
                 recruit_then_next()
+            elif isinstance(signal, YourTurn) and now.supply_move:
+                status(waiting_for=None, supply_move=None)  # людина поставила котів
+                next_card_or_evening()
             elif isinstance(signal, YourTurn) and turn["losses"]:
                 turn["losses"] = False  # люди зняли втрати після бою
                 step("daylight: scanning the battle clearings", message="")

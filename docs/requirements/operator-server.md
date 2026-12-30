@@ -75,7 +75,8 @@ FastAPI + uvicorn у фоновому потоці програми (`main` за
   "battle": {"clearing": 3, "defender": "vagabond", "rolls": [2, 0]},
   "winner": null,
   "notice": null,
-  "cards_left": null
+  "cards_left": null,
+  "supply_move": null
 }
 ```
 
@@ -97,6 +98,9 @@ FastAPI + uvicorn у фоновому потоці програми (`main` за
 - `notice` — повідомлення бота людям, поки він чекає `seconds` секунд (`orchestrator.notice_s`). Зараз одне:
   після Світанку `{"kind": "birdsong", "points": 4, "clearings": [1, 5], "seconds": 4}` — скільки ПО бот собі
   нарахував і за які галявини; потім бот сам переходить до Дня.
+- `supply_move` — яких котів бота перенести людині замість руки (AUT-13), поки `waiting_for: "your_turn"`:
+  `{"clearing": 5, "count": 2, "to_supply": false}` — 2 коти із запасу на галявину 5; `to_supply: true` — з галявини
+  в запас.
 
 Відповідь `GET /meta` (застосунок бере звідси масті й символи, а в JS лишає лише назви, кольори й значки):
 
@@ -124,7 +128,7 @@ FastAPI + uvicorn у фоновому потоці програми (`main` за
 | ID | Вимога |
 | --- | --- |
 | FR-S1 | Приймає сигнали з таблиці вище (за правилом FR-S5) й передає їх `Orchestrator` у порядку надходження. |
-| FR-S2 | На запит віддає поточний стан (`BotStatus`): `step`, `waiting_for` (`WaitingFor`: `your_turn` / `order_card` / `dice` / `new_game`, або порожнє — бот зайнятий), `scores`, `message`, `error`, `phase`, `day_again`, `stuck_on`, `game_over`, `battle`, `winner`, `notice`, `cards_left`. |
+| FR-S2 | На запит віддає поточний стан (`BotStatus`): `step`, `waiting_for` (`WaitingFor`: `your_turn` / `order_card` / `dice` / `new_game`, або порожнє — бот зайнятий), `scores`, `message`, `error`, `phase`, `day_again`, `stuck_on`, `game_over`, `battle`, `winner`, `notice`, `cards_left`, `supply_move`. |
 | FR-S3 | `waiting_for` підказує застосунку, яку кнопку чи форму показати зараз. |
 | FR-S4 | Можлива фізична червона кнопка (ESP32), що надсилає ті самі сигнали ([ADR 0006](../decisions/0006-operator-app.md)). |
 | FR-S5 | Приймає лише сигнал, якого бот чекає зараз: `EndGame` — завжди; `WaitingFor.YOUR_TURN` → `YourTurn`, `BonusScore` (лише в хід людей); `ORDER_CARD` → `OrderCardRevealed`; `DICE` → `DiceRolled`; `NEW_GAME` → `NewGame`. Будь-який інший сигнал (зокрема коли `waiting_for` порожнє, бот зайнятий) відхиляє з `SignalRejected` — застосунок отримує помилку. |
@@ -151,7 +155,8 @@ FastAPI + uvicorn у фоновому потоці програми (`main` за
 | --- | --- | --- |
 | `step: "starting"` (стан за замовчуванням) | бот готується | нічого |
 | `waiting_for: "your_turn"`, без `phase` і `error` | хід людей | «Start bot turn» → `your-turn` |
-| `waiting_for: "your_turn"`, `phase` без `error` | після боїв: зняти свої втрати (що кому — у `message`) | «Pieces removed, continue» → `your-turn` |
+| `waiting_for: "your_turn"`, `supply_move` | коти бота: скільки, яка галявина, із запасу чи в запас (AUT-13) | переносить котів, «Done, continue» → `your-turn` |
+| `waiting_for: "your_turn"`, `phase` без `error` і `supply_move` | після боїв: зняти свої втрати (що кому — у `message`) | «Pieces removed, continue» → `your-turn` |
 | `waiting_for: "your_turn"`, `stuck_on` | потрібна допомога (AUT-7) | доробляє крок руками, «Continue the turn» → `your-turn` |
 | `waiting_for: "your_turn"`, `error` без `stuck_on` | хід перервано | «Start bot turn» → `your-turn` |
 | `notice` (`kind: "birdsong"`) | повідомлення бота: «оглянув дошку, нарахував N ПО» і смужка до наступного кроку | читає |

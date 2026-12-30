@@ -39,7 +39,8 @@ from rootbot.common.types import BonusReason, ClearingId, Faction, OrderCard
 
 @dataclass(frozen=True)
 class YourTurn:
-    """«Хід бота»: почати хід або продовжити після допомоги людини (тимчасово: AUT-4, AUT-7)."""
+    """«Хід бота»: почати хід або продовжити після допомоги людини (тимчасово: AUT-4, AUT-7,
+    AUT-13)."""
 
 
 @dataclass(frozen=True)
@@ -149,6 +150,16 @@ class Notice:
     seconds: float
 
 
+@dataclass(frozen=True)
+class SupplyMove:
+    """Коти бота, яких людина переносить замість руки (AUT-13): count котів із запасу на галявину
+    clearing або, якщо to_supply, з галявини в запас (втрати бота)."""
+
+    clearing: ClearingId
+    count: int
+    to_supply: bool
+
+
 _KEEP: Any = object()
 """Значення за замовчуванням у set_status: поле не передали, воно лишається як є."""
 
@@ -171,6 +182,7 @@ class BotStatus:
     notice: Notice | None = None  # повідомлення бота (наприклад, ПО на Світанку), поки бот чекає
     # поки waiting_for == ORDER_CARD: скільки карт Розкладу ще не відкрито в цьому ході
     cards_left: int | None = None
+    supply_move: SupplyMove | None = None  # що перенести людині, поки waiting_for == YOUR_TURN
 
 
 class OperatorServer:
@@ -248,6 +260,7 @@ class OperatorServer:
         winner: Faction | None = _KEEP,
         notice: Notice | None = _KEEP,
         cards_left: int | None = _KEEP,
+        supply_move: SupplyMove | None = _KEEP,
     ) -> None:
         """Замінює в стані передані поля; scores зберігає власною копією.
 
@@ -270,6 +283,7 @@ class OperatorServer:
             "winner": winner,
             "notice": notice,
             "cards_left": cards_left,
+            "supply_move": supply_move,
         }
         changes = {name: value for name, value in passed.items() if value is not _KEEP}
         if "scores" in changes:

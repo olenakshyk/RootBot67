@@ -2,7 +2,8 @@
 // Раз на секунду питає GET /state і показує екран за полями стану (step — лише підпис):
 //   game_over                  -> кінець гри, «Play again»;   notice -> повідомлення бота;
 //   waiting_for = "order_card" -> карта наказу;   waiting_for = "dice" -> бій;
-//   waiting_for = "your_turn"  -> stuck_on: доробити крок руками; phase: зняти втрати після боїв;
+//   waiting_for = "your_turn"  -> stuck_on: доробити крок руками; supply_move: перенести котів бота;
+//                                 phase: зняти втрати після боїв;
 //                                 error: хід перервано; інакше хід людей;
 //   waiting_for = null         -> бот ходить (або готується).
 // Шляхи API: docs/requirements/operator-server.md -> HTTP API.
@@ -26,6 +27,7 @@ import {
   PHASE_NAME,
   PlayersTurn,
   Starting,
+  SupplyByHand,
 } from "./screens.js";
 import { Banner, factionName, html, Scores, Todo, Wordmark } from "./ui.js";
 
@@ -40,6 +42,7 @@ function viewOf(state) {
   if (state.waiting_for === "dice") return "dice";
   if (state.waiting_for === "your_turn") {
     if (state.stuck_on || state.error) return "help"; // доробити крок або хід перервано
+    if (state.supply_move) return "supply";
     return state.phase ? "losses" : "players";
   }
   if (state.step === "starting") return "starting"; // BotStatus за замовчуванням: Orchestrator ще не почав
@@ -104,6 +107,8 @@ function Main({ view, state, meta, sender, botRef }) {
       return html`<${PlayersTurn} sender=${sender} />`;
     case "losses":
       return html`<${LossesRemoval} sender=${sender} />`;
+    case "supply":
+      return html`<${SupplyByHand} move=${state.supply_move} sender=${sender} />`;
     case "notice":
       return html`<${BirdsongNotice} notice=${state.notice} />`;
     case "order_card":
@@ -125,7 +130,7 @@ const PHASE_TIME = { Birdsong: "morning", Daylight: "day", Evening: "evening" };
 const phaseOf = (state) => PHASE_NAME[state.phase] ?? null;
 
 function timeOf(view, state) {
-  if (view === "order_card" || view === "dice" || view === "losses") return "day";
+  if (view === "order_card" || view === "dice" || view === "losses" || view === "supply") return "day";
   if (view === "moving" || view === "notice" || view === "help") return PHASE_TIME[phaseOf(state)] ?? "night";
   return "night";
 }
@@ -140,6 +145,8 @@ function bannerOf(view, state) {
       return { title: "Players' turn" };
     case "losses":
       return { title: "Battle losses", phase: "Daylight" };
+    case "supply":
+      return { title: "Bot's warriors", phase: "Daylight" };
     case "notice":
       return { title: "Birdsong", phase: "Birdsong" };
     case "order_card":
@@ -178,7 +185,7 @@ function instructionOf(view, state) {
       : `${where}Roll both battle dice and enter what they show.`;
   }
   if (view === "losses")
-    return "The bot has removed its own losses. Remove yours from every battle, then let the bot carry on.";
+    return "The bot's own losses are already off the board. Remove yours from every battle, then let the bot carry on.";
   return null;
 }
 

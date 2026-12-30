@@ -16,6 +16,7 @@ from rootbot.app.operator_ui import (
     OperatorServer,
     Phase,
     SignalRejected,
+    SupplyMove,
     WaitingFor,
 )
 from rootbot.app.orchestrator import AbortTurn, ArmAction, Orchestrator, wait_for_new_game
@@ -160,11 +161,12 @@ def obs(pieces, scores=None) -> BoardObservation:
     )
 
 
-def make(observations, **game):
+def make(observations, *, supply_by_hand=False, **game):
     cfg = load_config()
     cfg["orchestrator"]["tick_period_s"] = 0
     cfg["orchestrator"]["bonus_score_delay_s"] = 0
     cfg["orchestrator"]["notice_s"] = 0
+    cfg["orchestrator"]["supply_by_hand"] = supply_by_hand
     cfg["game"]["dice"] = "manual"  # кидок у тестах задає тест; кидок бота — dice="software"
     cfg["game"].update(game)
     board = load_board(AUTUMN)
@@ -426,14 +428,96 @@ def test_duplicate_dice_are_rejected():
     assert removing(server)()
 
 
-def start_battle(observations):
-    o, fakes, server = make(observations)
+def start_battle(observations, **options):
+    o, fakes, server = make(observations, **options)
     tick_until(o, waiting(server, WaitingFor.YOUR_TURN))
     server.your_turn()
     tick_until(o, waiting(server, WaitingFor.ORDER_CARD))
     server.order_card(FOX_1)
     tick_until(o, waiting(server, WaitingFor.DICE))
     return o, fakes, server
+
+
+def supply_move(server):
+    return server.current_state().supply_move
+
+
+def start_recruit_by_hand():
+    """Хід з набором 1 кота на галявину 1, до запиту до людини."""
+    o, fakes, server = make(
+        [obs({C(1): {BOT: PieceCounts(warriors=5)}})],
+        supply_by_hand=True,
+    )
+    tick_until(o, waiting(server, WaitingFor.YOUR_TURN))
+    server.your_turn()
+    tick_until(o, waiting(server, WaitingFor.ORDER_CARD))
+    server.order_card(FOX_1)
+    tick_until(o, lambda: supply_move(server) is not None)
+    return o, fakes, server
+
+
+def test_recruit_by_hand_waits_for_the_human_and_finishes_the_turn():
+    o, fakes, server = start_recruit_by_hand()
+    warriors = o.ctx.state.counts(C(1), BOT).warriors
+    for _ in range(5):
+        o.tree.tick()
+
+    status = server.current_state()
+    assert status.supply_move == SupplyMove(C(1), 1, to_supply=False)
+    assert status.waiting_for == WaitingFor.YOUR_TURN
+    assert status.error is None and status.stuck_on is None  # це не збій
+    assert fakes.calls[-1] == "home" and fakes.calls.count("home") == 1  # рука не над дошкою
+    assert o.ctx.state.counts(C(1), BOT).warriors == warriors
+
+    server.your_turn()
+    with pytest.raises(SignalRejected):  # подвійний тап
+        server.your_turn()
+    tick_until(o, lambda: not o.ctx.in_turn)
+    assert supply_move(server) is None
+    assert o.ctx.state.counts(C(1), BOT).warriors == warriors + 1
+    assert o.planner.goals == []
+    assert not any(str(SUPPLY) in call for call in fakes.calls)
+
+
+def test_battle_losses_by_hand_come_before_the_players_losses():
+    o, fakes, server = start_battle([BEFORE_BATTLE, AFTER_BATTLE], supply_by_hand=True)
+    server.dice_rolled((3, 1))
+    tick_until(o, lambda: supply_move(server) is not None)
+    assert supply_move(server) == SupplyMove(C(1), 1, to_supply=True)
+    assert o.ctx.state.counts(C(1), BOT).warriors == 5
+
+    server.your_turn()
+    tick_until(o, removing(server))
+    assert supply_move(server) is None
+    assert o.ctx.state.counts(C(1), BOT).warriors == 4
+    for _ in range(3):  # одне натискання не підтверджує обидва запити
+        o.tree.tick()
+    assert removing(server)()
+
+
+def test_failed_home_before_the_supply_request_does_not_ask_the_human_to_reach_in():
+    o, fakes, server = make(
+        [obs({C(1): {BOT: PieceCounts(warriors=5)}})],
+        supply_by_hand=True,
+    )
+    tick_until(o, waiting(server, WaitingFor.YOUR_TURN))
+    server.your_turn()
+    tick_until(o, waiting(server, WaitingFor.ORDER_CARD))
+    fakes.homes_to_fail = 1 + o.step_retries
+    server.order_card(FOX_1)
+    tick_until(o, lambda: server.current_state().stuck_on == "Recruits")
+    assert supply_move(server) is None
+
+    server.your_turn()
+    tick_until(o, lambda: supply_move(server) is not None)
+
+
+def test_end_game_while_waiting_for_the_supply_move():
+    o, fakes, server = start_recruit_by_hand()
+    server.end_game()
+    o.run()
+    assert supply_move(server) is None and not o.ctx.supply_asked
+    assert o.planner.goals == [] and fakes.calls[-1] == "home"
 
 
 def test_battle_losses_wait_for_bot_turn_before_rescan():

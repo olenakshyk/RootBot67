@@ -17,6 +17,7 @@ from rootbot.app.operator_ui import (
     OperatorServer,
     OrderCardRevealed,
     Phase,
+    SupplyMove,
     WaitingFor,
     YourTurn,
 )
@@ -40,6 +41,7 @@ EMPTY_STATE = {
     "winner": None,
     "notice": None,
     "cards_left": None,
+    "supply_move": None,
 }
 
 
@@ -246,6 +248,12 @@ def test_state_battle(client, server):
     )
     state = client.get("/state").json()
     assert state["battle"] == {"clearing": 3, "defender": "vagabond", "rolls": [0, 3]}
+
+
+def test_state_supply_move(client, server):
+    server.set_status(supply_move=SupplyMove(ClearingId(5), 2, to_supply=False))
+    state = client.get("/state").json()
+    assert state["supply_move"] == {"clearing": 5, "count": 2, "to_supply": False}
 
 
 def test_meta(client):

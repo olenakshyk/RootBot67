@@ -332,6 +332,16 @@
             ],
             "title": "Stuck On"
           },
+          "supply_move": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SupplyMoveOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "waiting_for": {
             "anyOf": [
               {
@@ -366,7 +376,8 @@
           "battle",
           "winner",
           "notice",
-          "cards_left"
+          "cards_left",
+          "supply_move"
         ],
         "title": "StateOut",
         "type": "object"
@@ -381,6 +392,29 @@
         ],
         "title": "Suit",
         "type": "string"
+      },
+      "SupplyMoveOut": {
+        "properties": {
+          "clearing": {
+            "title": "Clearing",
+            "type": "integer"
+          },
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "to_supply": {
+            "title": "To Supply",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "clearing",
+          "count",
+          "to_supply"
+        ],
+        "title": "SupplyMoveOut",
+        "type": "object"
       },
       "ValidationError": {
         "properties": {
