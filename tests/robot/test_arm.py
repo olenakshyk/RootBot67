@@ -10,7 +10,14 @@ from rootbot.common.errors import FatalError, TemporaryError
 from rootbot.common.types import Pose
 from rootbot.config import load_config
 from rootbot.robot import arm as arm_module
-from rootbot.robot.arm import ArmError, MockArm, UnreachableError, XArm, create_arm
+from rootbot.robot.arm import (
+    ArmError,
+    BelowFloorError,
+    MockArm,
+    UnreachableError,
+    XArm,
+    create_arm,
+)
 from rootbot.robot.ik import ControllerIK
 
 START = [20.0, 10.0, -30.0, 130.0, 30.0, 120.0, 90.0]
@@ -89,6 +96,18 @@ class FakeAPI:
         if "get_inverse_kinematics" in self.fail:
             return 1, None
         return 0, [p / 10 for p in pose] + [0.0]
+
+    def get_forward_kinematics(self, angles, input_is_radian, return_is_radian):
+        return 0, [400.0, 0.0, angles[0], 180.0, 0.0, 0.0]  # тест: z кінця = перший кут
+
+    def clean_error(self):
+        self.calls.append(("clean_error",))
+        self.error_code = 0
+        return 0
+
+    def clean_warn(self):
+        self.calls.append(("clean_warn",))
+        return 0
 
     def disconnect(self):
         self.disconnected = True
@@ -265,6 +284,81 @@ def test_lift_waits_in_own_loop_too():
     assert api.polls == 3
 
 
+def test_move_pose_waits_in_own_loop_too():
+    api = MovingAPI([1, 2])
+    arm = xarm(api)
+    arm.move_pose(Pose.from_xyz_rpy(400, 0, 150, 180, 0, 0))
+    arm.move_pose(Pose.from_xyz_rpy(400, 0, 150, 180, 0, 0), speed_mm_s=10)
+    assert [(c[2], c[3]) for c in api.calls if c[0] == "set_position"] == [(50, False), (10, False)]
+    assert api.polls >= 2
+
+
+def test_move_pose_below_floor_is_refused_before_moving():
+    api = FakeAPI()
+    arm = xarm(api, floor_z_mm=25.0)
+    with pytest.raises(BelowFloorError, match="z 24.9 mm is below the floor 25.0"):
+        arm.move_pose(Pose.from_xyz_rpy(400, 0, 24.9, 180, 0, 0))
+    assert not any(c[0] == "set_position" for c in api.calls)
+    arm.move_pose(Pose.from_xyz_rpy(400, 0, 25, 180, 0, 0))  # ровно на підлозі можна
+
+
+def test_move_joints_ending_below_floor_is_refused_before_moving():
+    api = FakeAPI()
+    arm = xarm(api, floor_z_mm=25.0)
+    with pytest.raises(BelowFloorError, match="move_joints"):
+        arm.move_joints([10.0] + [0.0] * 6)
+    assert not any(c[0] == "set_servo_angle" for c in api.calls)
+    arm.move_joints([30.0] + [0.0] * 6)
+    assert api.angles[0] == 30.0
+
+
+@pytest.mark.parametrize("lift_mm", [10, 50])  # ціль ще нижче підлоги 25 і вже вище
+def test_lift_is_never_refused_by_floor(lift_mm):
+    api = FakeAPI()
+    api.position[2] = 10.0  # вже нижче підлоги (після freedrive): лише вгору
+    xarm(api, floor_z_mm=25.0, lift_mm=lift_mm).lift()
+    assert api.position[2] == pytest.approx(10.0 + lift_mm)
+
+
+@pytest.mark.parametrize(
+    "pose, allowed",
+    [
+        ([400, 0, 11, 180, 0, 90], True),
+        ([400, 0, 11, -180, 0, 90], True),  # той самий кут
+        ([400, 0, 10, 180, 0, 90], False),
+        ([400, 0, 9, 180, 0, 90], False),
+        ([405, 0, 11, 180, 0, 90], False),  # убік нижче підлоги - дряпає дошку
+        ([400, 0, 11, 180, 0, 95], False),
+        ([405, 0, 25, 180, 0, 90], True),
+    ],
+)
+def test_below_the_floor_only_straight_up_is_allowed(pose, allowed):
+    arm = MockArm()
+    arm.move_pose(Pose.from_xyz_rpy(400, 0, 10, 180, 0, 90))
+    arm.floor_z_mm = 25.0
+    target = Pose.from_xyz_rpy(*pose)
+    if allowed:
+        arm.move_pose(target)
+        assert arm.tcp_pose() is target
+    else:
+        with pytest.raises(BelowFloorError):
+            arm.move_pose(target)
+
+
+def test_mock_arm_has_the_floor_too():
+    with pytest.raises(BelowFloorError):
+        MockArm(floor_z_mm=25.0).move_pose(Pose.from_xyz_rpy(300, 0, 20, 180, 0, 0))
+
+
+def test_create_arm_passes_floor(monkeypatch, no_real_arm):
+    monkeypatch.setattr(no_real_arm, "XArmAPI", lambda ip, is_radian: FakeAPI())
+    cfg = load_config()
+    cfg["robot"].update(mock=False, ip="192.168.1.201", floor_z_mm=42.0)
+    assert create_arm(cfg).floor_z_mm == 42.0
+    cfg["robot"]["mock"] = True
+    assert create_arm(cfg).floor_z_mm == 42.0
+
+
 def test_failed_move_is_error_with_controller_code():
     arm = xarm(FakeAPI(fail={"set_servo_angle"}))
     with pytest.raises(ArmError, match="set_servo_angle failed: code 1, controller error 31"):
@@ -392,7 +486,7 @@ def test_move_pose_is_linear_and_waits():
     arm = xarm(api)
     arm.move_pose(Pose.from_xyz_rpy(400, 10, 650, 180, 0, 0))
     arm.move_pose(Pose.from_xyz_rpy(410, 10, 650, 180, 0, 0), speed_mm_s=20)
-    assert [(c[2], c[3]) for c in api.calls if c[0] == "set_position"] == [(50, True), (20, True)]
+    assert [(c[2], c[3]) for c in api.calls if c[0] == "set_position"] == [(50, False), (20, False)]
     assert arm.tcp_pose().to_xyz_rpy() == pytest.approx([410, 10, 650, 180, 0, 0])
 
 
@@ -532,3 +626,57 @@ def test_mock_lift_height_comes_from_config(caplog):
     caplog.set_level(logging.INFO, logger="rootbot.robot.arm")
     create_arm(cfg).lift()
     assert _arm_lines(caplog) == ["MockArm: lift 70 mm"]
+
+
+def test_resume_clears_the_controller_error():
+    api = FakeAPI()
+    arm = xarm(api)
+    api.error_code = 21
+    api.calls.clear()
+    arm.resume()
+    assert api.error_code == 0
+    assert api.calls[:3] == [("clean_error",), ("clean_warn",), ("motion_enable", True)]
+    assert api.calls[-2:] == [("set_mode", 0), ("set_state", 0)]
+
+
+def test_error_has_its_name_from_the_sdk_list(monkeypatch):
+    table = {21: {"en": {"title": "Kinematic Error", "desc": "Please re-plan the path."}}}
+    fake = type(sys)("x_code")
+    fake.ControllerErrorCodeMap = table
+    monkeypatch.setitem(sys.modules, "xarm.core.config.x_code", fake)
+    assert arm_module.describe_error(21) == "21 (Kinematic Error: Please re-plan the path.)"
+    assert arm_module.describe_error(999) == "999"
+    assert arm_module.describe_error(0) == "0"
+
+
+def test_clear_error_at_start_only_when_asked():
+    with pytest.raises(ArmError, match="controller error 21"):
+        xarm(FakeAPI(error_code=21))
+    api = FakeAPI(error_code=21)
+    xarm(api, clear_error=True)
+    assert api.error_code == 0 and ("clean_error",) in api.calls
+
+
+def test_clear_waits_for_the_report_to_show_no_error(monkeypatch):
+    class LaggingAPI(FakeAPI):
+        """Як справжній SDK: error_code у звітах стає 0 не одразу після clean_error."""
+
+        def clean_error(self):
+            self.calls.append(("clean_error",))
+            self.lag = 3
+            return 0
+
+        @property
+        def error_code(self):
+            if getattr(self, "lag", None) is None:
+                return self._err
+            self.lag -= 1
+            return self._err if self.lag > 0 else 0
+
+        @error_code.setter
+        def error_code(self, value):
+            self._err = value
+
+    api = LaggingAPI(error_code=21)
+    xarm(api, clear_error=True)  # без очікування тут була б ArmError
+    assert api.error_code == 0

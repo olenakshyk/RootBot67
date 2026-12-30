@@ -18,6 +18,10 @@ create_arm(cfg) обирає за config: robot.mock.
 - lift(): збій кроку, чекаємо людину - лише вгору від поточної пози;
 - home(): кінець ходу чи гри - спершу lift(), потім у home повільно.
 
+Підлога (robot.floor_z_mm, після калібрування дошки): жоден рух не веде кінець руки нижче.
+move_pose перевіряє цільову позу, move_joints - позу в кінці руху (пряма кінематика контролера),
+ДО руху. Дошку дряпати не можна ні за яких умов (рішення 03.12).
+
 Рух чекаємо у власному циклі (_wait_motion), а не через wait=True у SDK: SDK чекає відповідь
 у `except:` без типу й ковтає Ctrl+C, тож рука доїжджала рух. Наш цикл спить по POLL_S,
 Ctrl+C виходить із move_joints / lift одразу, а викликач робить stop().
@@ -48,12 +52,53 @@ STOPPED_POLLS = 20
 # Очікування руху (_wait_motion): стан і кількість команд беруться з потоку звітів SDK, без запитів
 POLL_S = 0.05  # як часто дивимося на стан; Ctrl+C спрацьовує не пізніше
 START_GRACE_S = 0.5  # рух, який так і не показав «рухаюсь», вважаємо завершеним після цього часу
+CLEAR_WAIT_S = 2.0  # після clean_error чекаємо, поки код помилки в звітах стане 0
 
 COLLISION_SENSITIVITY_MAX = 5  # шкала контролера 0..5
+STRAIGHT_UP_TOLERANCE = 0.5  # мм і градуси: шум між двома читаннями пози
 
 
 class ArmError(RuntimeError):
     """Рука не виконала команду: ненульовий код SDK або помилка контролера."""
+
+
+def describe_error(code: int) -> str:
+    """Код помилки контролера з назвою зі списку SDK: "21 (Kinematic Error: Please re-plan...)"."""
+    if not code:
+        return str(code)
+    try:
+        from xarm.core.config.x_code import ControllerErrorCodeMap
+    except ImportError:
+        return str(code)
+    text = ControllerErrorCodeMap.get(code, {}).get("en")
+    return f"{code} ({text['title']}: {text['desc']})" if text else str(code)
+
+
+class BelowFloorError(ArmError):
+    """Рух вів би кінець руки нижче robot.floor_z_mm: відхилено до руху."""
+
+
+def is_straight_up(start: list[float], end: list[float]) -> bool:
+    """Чи рух start -> end лише вгору: x, y й орієнтація ті самі (180 і -180 градусів - одне)."""
+    shift = [abs(end[i] - start[i]) for i in (0, 1)]
+    turn = [abs((end[i] - start[i] + 180) % 360 - 180) for i in (3, 4, 5)]
+    return end[2] > start[2] and max(shift + turn) <= STRAIGHT_UP_TOLERANCE
+
+
+def check_floor(
+    pose: list[float], floor_z_mm: float | None, name: str, start: list[float] | None = None
+) -> None:
+    """BelowFloorError, якщо z пози нижче підлоги (None - підлоги ще немає).
+
+    start - звідки рух: рука, що вже нижче підлоги (після freedrive), може їхати прямо вгору, навіть
+    якщо ціль ще нижче підлоги. Убік чи з поворотом - ні: пальці дряпали б дошку."""
+    if start is not None and is_straight_up(start, pose):
+        return
+    if floor_z_mm is not None and pose[2] < floor_z_mm:
+        raise BelowFloorError(
+            f"{name}: z {pose[2]:.1f} mm is below the floor {floor_z_mm:.1f} mm "
+            "(robot.floor_z_mm): refused, the arm did not move"
+        )
 
 
 class UnreachableError(ArmError):
@@ -62,6 +107,9 @@ class UnreachableError(ArmError):
 
 class Arm(Protocol):
     """Що вміє будь-яка рука (XArm, MockArm, фейк у тестах). Розширюється разом з Manipulator."""
+
+    floor_z_mm: float | None
+    """Підлога (robot.floor_z_mm): кінець руки ніколи не нижче; None - ще не калібровано."""
 
     def home(self) -> None:
         """Спершу lift(), потім у home на швидкості robot.home_speed_deg_s."""
@@ -74,6 +122,18 @@ class Arm(Protocol):
 
     def stop(self) -> None:
         """Зупинитися на місці: перервати поточний рух і нікуди не їхати."""
+        ...
+
+    def resume(self) -> None:
+        """Після stop() чи помилки контролера: стерти помилку, знову приймати рухи. Сама не їде."""
+        ...
+
+    def freedrive(self, on: bool) -> None:
+        """Рука вільна (її ведуть руками) або знову тримає позу. Вимкнути перед рухами з коду."""
+        ...
+
+    def close(self) -> None:
+        """Від'єднатися від руки."""
         ...
 
     def joints(self) -> list[float]: ...
@@ -96,17 +156,16 @@ class Arm(Protocol):
         """Поза фланця зараз (arm_in_base, ADR 0008); None — невідома (рука не справжня)."""
         ...
 
-    def close(self) -> None: ...
-
 
 class MockArm:
     """Рука без робота: нічого не рухає, лише пише в лог і пам'ятає кути й позу TCP.
 
     Поза фланця невідома (None): рука нікуди не їде, тож позу дошки з кадрів не рахуємо."""
 
-    def __init__(self, lift_mm: float = 0) -> None:
+    def __init__(self, lift_mm: float = 0, floor_z_mm: float | None = None) -> None:
         self._joints = [0.0] * JOINTS
         self.lift_mm = lift_mm
+        self.floor_z_mm = floor_z_mm
         self._pose = Pose.from_xyz_rpy(300, 0, 300, 180, 0, 0)
 
     def home(self) -> None:
@@ -119,6 +178,15 @@ class MockArm:
     def stop(self) -> None:
         log.info("MockArm: stop")
 
+    def resume(self) -> None:
+        log.info("MockArm: resume")
+
+    def freedrive(self, on: bool) -> None:
+        log.info(f"MockArm: freedrive {'on' if on else 'off'}")
+
+    def close(self) -> None:
+        log.info("MockArm: close")
+
     def joints(self) -> list[float]:
         return list(self._joints)
 
@@ -127,6 +195,7 @@ class MockArm:
         self._joints = list(joints)
 
     def move_pose(self, pose: Pose, speed_mm_s: float | None = None) -> None:
+        check_floor(pose.to_xyz_rpy(), self.floor_z_mm, "move_pose", start=self._pose.to_xyz_rpy())
         log.info(f"MockArm: move_pose {fmt_pose(pose)}")
         self._pose = pose
 
@@ -138,9 +207,6 @@ class MockArm:
 
     def flange_pose(self) -> Pose | None:
         return None
-
-    def close(self) -> None:
-        pass
 
 
 class XArm:
@@ -176,6 +242,8 @@ class XArm:
         acc_mm_s2: float,
         move_timeout_s: float,
         home_joints: list[float] | None = None,
+        floor_z_mm: float | None = None,
+        clear_error: bool = False,
         ik: InverseKinematics | None = None,
         tcp_offset: list[float] | None = None,
         tcp_load: dict | None = None,
@@ -183,6 +251,7 @@ class XArm:
         walls_mm: dict[str, list[float]] | None = None,
     ) -> None:
         self.api = api
+        self.floor_z_mm = floor_z_mm
         self.speed_deg_s = speed_deg_s
         self.acc_deg_s2 = acc_deg_s2
         self.lift_mm = lift_mm
@@ -195,9 +264,13 @@ class XArm:
         self.ik = ik or ControllerIK(api)
         self.move_timeout_s = move_timeout_s
         self.home_joints = home_joints
+        if api.error_code and clear_error:
+            log.warning(f"XArm: clearing controller error {describe_error(api.error_code)}")
+            self._clear_error()
         if api.error_code:
             raise ArmError(
-                f"xArm controller error {api.error_code}: clear it in xArm Studio and retry"
+                f"xArm controller error {describe_error(api.error_code)}: "
+                "clear it in xArm Studio and retry"
             )
         self._configure(tcp_offset, tcp_load, collision_sensitivity, walls_mm)
         self._call("motion_enable", enable=True)
@@ -229,6 +302,14 @@ class XArm:
         """Рух у кути суглобів (градуси); повертається, коли рука стала (ArmError за тайм-аутом)."""
         if len(joints) != JOINTS:
             raise ValueError(f"expected {JOINTS} joint angles, got {len(joints)}")
+        if self.floor_z_mm is not None:
+            end = self._call(
+                "get_forward_kinematics",
+                list(joints),
+                input_is_radian=False,
+                return_is_radian=False,
+            )
+            check_floor([float(v) for v in end[:6]], self.floor_z_mm, "move_joints")
         speed = speed_deg_s or self.speed_deg_s
         log.info(f"XArm: move_joints {[round(j, 1) for j in joints]} at {speed} deg/s")
         self._call(
@@ -240,30 +321,6 @@ class XArm:
             is_radian=False,
         )
         self._wait_motion("move_joints")
-
-    def move_pose(self, pose: Pose, speed_mm_s: float | None = None) -> None:
-        """Лінійний рух TCP у позу (система основи); повертається, коли рука стала.
-
-        UnreachableError до руху, якщо IK не має розв'язку; ArmError за тайм-аутом."""
-        if self.ik.solve(pose) is None:
-            raise UnreachableError(f"no IK for {fmt_pose(pose)}: refused, the arm did not move")
-        speed = speed_mm_s or self.speed_mm_s
-        log.info(f"XArm: move_pose {fmt_pose(pose)} at {speed} mm/s")
-        x, y, z, roll, pitch, yaw = pose.to_xyz_rpy()
-        self._call(
-            "set_position",
-            x=x,
-            y=y,
-            z=z,
-            roll=roll,
-            pitch=pitch,
-            yaw=yaw,
-            speed=speed,
-            mvacc=self.acc_mm_s2,
-            wait=True,
-            timeout=self.move_timeout_s,
-            is_radian=False,
-        )
 
     def home(self) -> None:
         """Спершу lift(), потім у home повільно (home_speed_deg_s)."""
@@ -281,26 +338,49 @@ class XArm:
             log.info(f"XArm: lift skipped, z {z:.0f} mm is already at the limit {self.max_z_mm}")
             return
         log.info(f"XArm: lift z {z:.0f} -> {target_z:.0f} mm at {self.lift_speed_mm_s} mm/s")
+        self.move_pose(Pose.from_xyz_rpy(x, y, target_z, roll, pitch, yaw), self.lift_speed_mm_s)
+
+    def move_pose(self, pose: Pose, speed_mm_s: float | None = None) -> None:
+        """Лінійний рух TCP у позу (система основи); повертається, коли рука стала.
+
+        До руху: UnreachableError, якщо IK не має розв'язку; BelowFloorError нижче підлоги.
+        ArmError за тайм-аутом."""
+        if self.ik.solve(pose) is None:
+            raise UnreachableError(f"no IK for {fmt_pose(pose)}: refused, the arm did not move")
+        x, y, z, roll, pitch, yaw = pose.to_xyz_rpy()
+        start = self.tcp_pose().to_xyz_rpy()
+        check_floor([x, y, z, roll, pitch, yaw], self.floor_z_mm, "move_pose", start=start)
+        speed = speed_mm_s or self.speed_mm_s
+        log.info(f"XArm: move_pose {fmt_pose(pose)} at {speed} mm/s")
         self._call(
             "set_position",
             x=x,
             y=y,
-            z=target_z,
+            z=z,
             roll=roll,
             pitch=pitch,
             yaw=yaw,
-            speed=self.lift_speed_mm_s,
-            mvacc=self.lift_acc_mm_s2,
+            speed=speed,
+            mvacc=self.acc_mm_s2,
             wait=False,
             is_radian=False,
         )
-        self._wait_motion("lift")
+        self._wait_motion("move_pose")
 
     def stop(self) -> None:
         """Зупинити рух на місці (set_state 4): перериває й команду, яку контролер ще виконує,
         напр. після Ctrl+C під час move_joints."""
         log.warning("XArm: stop")
         self._call("set_state", STATE_STOP)
+
+    def resume(self) -> None:
+        """Після stop() чи помилки контролера: стерти помилку й попередження, увімкнути мотори,
+        режим позиції, стан READY. Сама нікуди не їде. Помилка контролера (напр. 21, поза
+        досяжністю) інакше лишається й відхиляє кожну наступну команду."""
+        log.info(f"XArm: resume (controller error {self.api.error_code})")
+        self._clear_error()
+        self._call("motion_enable", enable=True)
+        self._set_mode(MODE_POSITION)
 
     def freedrive(self, on: bool) -> None:
         """Freedrive: руку можна вести руками (навчання поз). Вимкнути перед рухами з коду."""
@@ -325,7 +405,8 @@ class XArm:
             api = self.api
             if api.error_code:
                 raise ArmError(
-                    f"xArm {name}: controller error {api.error_code}, warning {api.warn_code}"
+                    f"xArm {name}: controller error {describe_error(api.error_code)}, "
+                    f"warning {api.warn_code}"
                 )
             state = api.state
             stopped_polls = stopped_polls + 1 if state == STATE_STOPPED else 0
@@ -380,6 +461,15 @@ class XArm:
                     "fingers: set robot.tcp_offset or the TCP offset in xArm Studio"
                 )
 
+    def _clear_error(self) -> None:
+        """clean_error + clean_warn; error_code приходить з потоку звітів із запізненням,
+        тож чекаємо, поки він справді стане 0 (до CLEAR_WAIT_S)."""
+        self._call("clean_error")
+        self._call("clean_warn")
+        deadline = time.monotonic() + CLEAR_WAIT_S
+        while self.api.error_code and time.monotonic() < deadline:
+            time.sleep(POLL_S)
+
     def _set_mode(self, mode: int) -> None:
         self._call("set_mode", mode)
         self._call("set_state", STATE_READY)
@@ -389,17 +479,20 @@ class XArm:
         result = getattr(self.api, name)(*args, **kwargs)
         code, data = result if isinstance(result, tuple) else (result, None)
         if code != 0:
+            error = describe_error(self.api.error_code)
             raise ArmError(
                 f"xArm {name} failed: code {code}, "
-                f"controller error {self.api.error_code}, warning {self.api.warn_code}"
+                f"controller error {error}, warning {self.api.warn_code}"
             )
         return data
 
 
-def create_arm(cfg: dict) -> Arm:
+def create_arm(cfg: dict, clear_error: bool = False) -> Arm:
+    """clear_error: стерти помилку контролера при старті (лише ручні інструменти, де людина
+    дивиться на руку: jog_phone.py). Гра стартує лише з чистою рукою."""
     r = cfg["robot"]
     if r.get("mock", False):
-        return MockArm(lift_mm=r["lift_mm"])
+        return MockArm(lift_mm=r["lift_mm"], floor_z_mm=r.get("floor_z_mm"))
     try:
         ipaddress.ip_address(r["ip"])
     except ValueError as e:
@@ -431,6 +524,8 @@ def create_arm(cfg: dict) -> Arm:
             acc_mm_s2=r["acc_mm_s2"],
             move_timeout_s=r["move_timeout_s"],
             home_joints=r.get("home_joints_deg"),
+            floor_z_mm=r.get("floor_z_mm"),
+            clear_error=clear_error,
             tcp_offset=r.get("tcp_offset"),
             tcp_load=r.get("tcp_load"),
             collision_sensitivity=r.get("collision_sensitivity"),

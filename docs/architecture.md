@@ -79,6 +79,8 @@ flowchart TB
   Приймає лише сигнал, якого бот чекає зараз (`WaitingFor`), і «Кінець гри» будь-коли. Сигнали — через `queue.Queue`, стан — спільний об'єкт під `threading.Lock`
   ([ADR 0006](decisions/0006-operator-app.md)). Вимоги, методи й шляхи HTTP: [requirements/operator-server.md](requirements/operator-server.md).
   Код: [`app/operator_ui.py`](../src/rootbot/app/operator_ui.py), [`app/operator_api.py`](../src/rootbot/app/operator_api.py).
+- **`jog_api`** — пульт руки для калібрування й налагодження (не частина гри): HTTP над `JogSession` (`robot/jog.py`)
+  і сторінка з кнопками, запуск `scripts/jog_phone.py`. Код: [`app/jog_api.py`](../src/rootbot/app/jog_api.py).
 
 ### game — правила бота: стан дошки + карта наказу → дії
 

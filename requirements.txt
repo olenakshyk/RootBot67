@@ -11,6 +11,10 @@ py_trees>=2.2  # Orchestrator: Behaviour Tree (docs/decisions/0007-behaviour-tre
 fastapi>=0.110
 uvicorn>=0.29
 
+# HTTP API застосунку оператора
+fastapi>=0.110
+uvicorn>=0.29
+
 # Камера (vision)
 opencv-contrib-python>=4.9
 
