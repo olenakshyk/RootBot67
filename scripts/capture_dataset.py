@@ -98,6 +98,7 @@ def main() -> None:
             print("back to start")
             scanner.move_to(scanner.poses[0], speed)
         except BaseException:
+            arm.stop()  # Ctrl+C під час руху: контролер інакше доїде вже надіслану команду
             print("\nstopped: the arm stays where it is (move it by hand or in xArm Studio)")
             raise
 

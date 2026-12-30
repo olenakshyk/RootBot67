@@ -12,8 +12,11 @@ python -m rootbot.app.main
    й починає нову партію (нові Orchestrator, BoardMap і MovePlanner, решта компонентів ті самі);
 4. помилки створення: TemporaryError -> повтор (startup.retries),
    FatalError -> зупинка з повідомленням;
-5. при будь-якому завершенні (кінець, помилка, Ctrl+C) рука йде в home, гріппер
-   відкривається (відпускає фігурку, якщо тримав) і від'єднується, рука й камера закриваються,
+5. завершення (docs/hardware-and-safety.md -> Безпечне завершення): кінець гри - рука
+   вгору й у home; Ctrl+C чи помилка - рука зупиняється на місці (stop) і нікуди не їде,
+   далі її відводить людина (freedrive / Studio). Гріппер від'єднується при будь-якому
+   завершенні, а відкривається лише після home наприкінці гри (інакше фігурка впаде там,
+   де рука стала). Далі рука й камера закриваються,
    HTTP API зупиняється.
 
 Аргумент: --config <config>
@@ -40,7 +43,7 @@ from rootbot.app.orchestrator import Orchestrator, wait_for_new_game
 from rootbot.common.errors import FatalError, TemporaryError
 from rootbot.config import ROOT, load_config
 from rootbot.game.board import create_board
-from rootbot.robot.arm import Arm, create_arm
+from rootbot.robot.arm import create_arm
 from rootbot.robot.gripper import Gripper, create_gripper
 from rootbot.robot.manipulator import create_manipulator
 from rootbot.robot.scan import create_scanner
@@ -95,6 +98,7 @@ def main(argv: list[str] | None = None) -> int:
     log.info(f"start, log: {log_file}")
 
     arm = camera = gripper = server = api = None
+    finished = False  # гра дійшла до кінця: лише тоді рука їде в home
     try:
         camera = create_with_retry("camera", lambda: create_camera(cfg), cfg)
         arm = create_with_retry("arm", lambda: create_arm(cfg), cfg)
@@ -134,6 +138,7 @@ def main(argv: list[str] | None = None) -> int:
             ).run()
             wait_s = orchestrator_cfg["new_game_wait_s"]
             if not wait_for_new_game(server, orchestrator_cfg["tick_period_s"], wait_s):
+                finished = True
                 return 0
     except FatalError as e:
         log.error(f"===ERROR===\n{e}")
@@ -142,10 +147,11 @@ def main(argv: list[str] | None = None) -> int:
         log.info("===KeyboardInterrupt(Ctrl+C)===")
         return 130
     finally:
-        if arm is not None:
-            home_or_report(arm, server)
+        # Ctrl+C чи помилка: рука стає на місці, гріппер не чіпаємо (інакше фігурка впаде там,
+        # де рука стала), лише від'єднуємо; відкриваємо його лише після home
+        at_home = arm is not None and arm_or_report(arm.home if finished else arm.stop, server)
         if gripper is not None:
-            release_or_report(gripper, server)
+            release_or_report(gripper, server, open_first=finished and at_home)
         # руку — після гріппера: UFACTORY-гріппер керується через контролер руки
         if arm is not None:
             close_or_report("arm", arm.close, server)
@@ -163,18 +169,22 @@ def create_connected_gripper(cfg: dict) -> Gripper:
     return gripper
 
 
-def home_or_report(arm: Arm, server: OperatorServer | None) -> None:
-    """Рука в home наприкінці; збій руки лише в лозі й у статусі, код виходу не змінюється."""
+def arm_or_report(action: Callable[[], None], server: OperatorServer | None) -> bool:
+    """Остання дія руки (arm.home або arm.stop); збій руки лише в лозі й у статусі, код виходу
+    не змінюється. True, якщо дія вдалась."""
+    name = action.__name__
     try:
-        arm.home()
+        action()
     except Exception as e:
-        log.exception("arm home failed")
+        log.exception(f"arm {name} failed")
         if server is not None:
-            server.set_status(error=f"arm home failed: {e}")
+            server.set_status(error=f"arm {name} failed: {e}")
+        return False
+    return True
 
 
 def close_or_report(what: str, close: Callable[[], None], server: OperatorServer | None) -> None:
-    """Закрити руку чи камеру наприкінці; збій лише в лозі й у статусі, як у home_or_report."""
+    """Закрити руку чи камеру наприкінці; збій лише в лозі й у статусі, як у arm_or_report."""
     try:
         close()
     except Exception as e:
@@ -183,12 +193,13 @@ def close_or_report(what: str, close: Callable[[], None], server: OperatorServer
             server.set_status(error=f"{what} close failed: {e}")
 
 
-def release_or_report(gripper: Gripper, server: OperatorServer | None) -> None:
-    """Гріппер наприкінці відкривається й від'єднується; кожен збій лише в лозі й у статусі."""
-    steps = (
-        ("gripper open", lambda: gripper.set_position(GRIPPER_OPEN)),
-        ("gripper disconnect", gripper.disconnect),
-    )
+def release_or_report(
+    gripper: Gripper, server: OperatorServer | None, open_first: bool = True
+) -> None:
+    """Гріппер наприкінці від'єднується; відкривається перед цим лише при open_first (рука вже
+    в home). Кожен збій лише в лозі й у статусі."""
+    steps = (("gripper open", lambda: gripper.set_position(GRIPPER_OPEN)),) if open_first else ()
+    steps += (("gripper disconnect", gripper.disconnect),)
     for what, step in steps:
         try:
             step()

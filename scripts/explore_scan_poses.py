@@ -121,6 +121,7 @@ def main() -> None:
         print("\nback to start")
         arm.move_pose(start_tcp, speed)
     except BaseException:
+        arm.stop()  # Ctrl+C під час руху: контролер інакше доїде вже надіслану команду
         print("\nstopped: the arm stays where it is (move it by hand or in xArm Studio)")
         raise
     finally:

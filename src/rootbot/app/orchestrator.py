@@ -175,7 +175,7 @@ class Orchestrator:
             time.sleep(self.tick_period_s)
         self.tree.root.stop(Status.INVALID)
         if self.ctx.in_turn:  # гру завершили посеред ходу (EndGame): рука з дошки
-            self.home_or_report()
+            self.arm_or_report(self.arm.home)
             self.ctx.in_turn = False
         self.drop_arm_actions()
         self.status(
@@ -189,7 +189,7 @@ class Orchestrator:
             notice=None,
             battle=None,
             cards_left=None,
-            # error лишається: збій руки при завершенні має бути видно (home_or_report);
+            # error лишається: збій руки при завершенні має бути видно (arm_or_report);
             # переможець лишає своє повідомлення («bot reached 30 VP»), інакше стан чистий
             **({} if self.ctx.winner else {"message": ""}),
         )
@@ -400,13 +400,15 @@ class Orchestrator:
             if self.ctx.game_over:
                 raise GameOver()
 
-    def home_or_report(self) -> None:
-        """Рука в home; збій руки програму не зупиняє: він у лозі й у статусі (error)."""
+    def arm_or_report(self, action: Callable[[], None]) -> None:
+        """arm.home (кінець гри) або arm.lift (чекаємо людину: у home не їхати, поки людина
+        поруч); збій руки програму не зупиняє: він у лозі й у статусі (error)."""
+        name = action.__name__
         try:
-            self.arm.home()
+            action()
         except Exception as e:
-            log.exception("arm home failed")
-            failure = f"arm home failed: {e}"
+            log.exception(f"arm {name} failed")
+            failure = f"arm {name} failed: {e}"
             self.ctx.error = failure if self.ctx.error is None else f"{self.ctx.error}; {failure}"
             self.status(error=self.ctx.error)
 
@@ -765,8 +767,8 @@ class Evening(Step):
 
 
 class FinishTurn(Step):
-    """Рука в home; лише після успіху хід завершено. Невдача — повтор, потім людина, а не новий
-    хід."""
+    """Рука в home (спершу вгору, Arm.home); лише після успіху хід завершено. Невдача - повтор,
+    потім людина (рука лише вгору), а не новий хід."""
 
     def step(self) -> Status:
         self.o.arm.home()
@@ -779,11 +781,12 @@ class FinishTurn(Step):
 
 class AbortTurn(Step):
     """Хід дав FAILURE: хтось набрав game.win_points ПО (люди — NobodyWon, бот — GameOver, щойно
-    його ПО додано) або впав крок без повтору (StartTurn, WaitOrderCard). Рука в home (збій
-    руки — лише в лозі й статусі), незавершені дії забуто, хід завершено."""
+    його ПО додано) або впав крок без повтору (StartTurn, WaitOrderCard). Кінець гри - рука в
+    home, збій кроку - рука лише вгору й чекає людину (збій руки - лише в лозі й статусі);
+    незавершені дії забуто, хід завершено."""
 
     def step(self) -> Status:
-        self.o.home_or_report()
+        self.o.arm_or_report(self.o.arm.home if self.o.ctx.game_over else self.o.arm.lift)
         self.o.drop_arm_actions()
         self.o.ctx.in_turn = self.o.ctx.turn_requested = False
         self.o.status(phase=None, notice=None, battle=None, day_again=False, cards_left=None)
@@ -811,7 +814,8 @@ class RepeatDay(py_trees.decorators.Decorator):
 
 
 class RetryOrAskHuman(py_trees.decorators.Decorator):
-    """Невдалий крок: ще step_retries спроб, потім рука в home і чекати «Хід бота» від людини."""
+    """Невдалий крок: ще step_retries спроб, потім рука лише вгору (у home не їде, поки людина
+    поруч) і чекати «Хід бота» від людини."""
 
     def __init__(self, o: Orchestrator, child: Step) -> None:
         super().__init__(name=f"retry ×{o.step_retries}, then ask human", child=child)
@@ -838,7 +842,7 @@ class RetryOrAskHuman(py_trees.decorators.Decorator):
             log.warning(f"{self.decorated.name}: 🟡 retry {self.failures}/{self.o.step_retries}")
             return Status.RUNNING
         log.error(f"{self.decorated.name}: 🔴 needs help, waiting for «bot turn» to continue")
-        self.o.home_or_report()
+        self.o.arm_or_report(self.o.arm.lift)
         self.o.ctx.resume, self.waiting = False, True
         self.o.wait_for(
             WaitingFor.YOUR_TURN,

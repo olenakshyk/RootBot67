@@ -41,6 +41,11 @@ robot:
   collision_sensitivity: 3   # 0..5; 0 disables collision detection, the vendor advises at least 3
   virtual_walls: true        # controller safety boundary = robot.workspace_mm (the arm stops at it, even if code is wrong)
   home_joints_deg: null      # 7 joint angles (deg) of the home pose; null = arm.home() stays in place - TBD
+  # Safe stop (docs/hardware-and-safety.md): Ctrl+C / fatal error - stop in place;
+  # failed step - lift only; end of turn / game - lift, then home slowly
+  lift_mm: 50                # straight up (base Z) from the current pose, capped at workspace_mm.z
+  lift_speed_mm_s: 30
+  home_speed_deg_s: 10       # joint speed on the way home, after the lift
   home_pose_mm: [300, 0, 300, 180, 0, 0]   # x, y, z, roll, pitch, yaw (deg) - TBD
   # Heights relative to table surface (table_z: the board plane, from the board pose of each scan)
   heights_mm:
