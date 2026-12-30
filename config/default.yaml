@@ -104,6 +104,21 @@ camera:
     tilt_deg: 12             # ... tilted by +-this in roll and pitch (another view angle)
     keep: 7                  # how many poses to keep (in camera.scan_poses_file)
 
+calibration:
+  # WARNING: the size of the real ChArUco board is not known yet. The null values are placeholders:
+  # calibration does not start until they are set (measure the printed board, config/local.yaml)
+  charuco:                   # the board for hand-eye calibration (docs/calibration.md, step 3)
+    squares: null            # columns, rows, e.g. [7, 5] - TBD
+    square_mm: null          # side of a square, e.g. 36 - TBD
+    marker_mm: null          # side of a marker inside a white square, e.g. 27 - TBD
+    dictionary: null         # marker set, OpenCV name, e.g. DICT_5X5_100 - TBD
+    min_corners: 12          # fewer square corners seen (a 7x5 board has 24) -> frame skipped
+    max_reprojection_px: 1   # found pose misses the corners by more on average -> frame skipped
+  hand_eye:                  # scripts/calibrate_hand_eye.py
+    min_samples: 10          # fewer good shots -> no result (aim for 15-20)
+    min_tilt_deg: 5          # the arm must tilt around different axes at least this much - TBD
+    max_spread_mm: 2         # board corners computed from the shots differ by more -> result not saved
+
 board:
   map_file: config/maps/autumn.yaml
   # No markers: keypoints of each frame are matched against a top-down reference image of the

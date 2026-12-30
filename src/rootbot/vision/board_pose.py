@@ -61,25 +61,42 @@ class BoardPoseEstimator:
         board_mm = view.board_points_px.astype(np.float64) / view.px_per_mm
         object_points = np.column_stack([board_mm, np.zeros(len(board_mm))])  # дошка плоска: z = 0
         image_points = view.frame_points_px.astype(np.float64)
-        k, dist = self.camera_matrix, self.dist_coeffs
-        # IPPE: поза пласкої дошки однією формулою; RefineLM: доточити за всіма точками
-        found, rvec, tvec = cv2.solvePnP(
-            object_points, image_points, k, dist, flags=cv2.SOLVEPNP_IPPE
+        solved = solve_board_in_camera(
+            object_points, image_points, self.camera_matrix, self.dist_coeffs
         )
-        if not found:
+        if solved is None:
             return None
-        rvec, tvec = cv2.solvePnPRefineLM(object_points, image_points, k, dist, rvec, tvec)
-        projected, _ = cv2.projectPoints(object_points, rvec, tvec, k, dist)
-        error_px = float(np.linalg.norm(projected.reshape(-1, 2) - image_points, axis=1).mean())
+        board_in_camera, error_px = solved
         if error_px > self.max_reprojection_px:
             log.warning(f"board pose: reprojection error {error_px:.1f} px, pose skipped")
             return None
-        rotation, _ = cv2.Rodrigues(rvec)  # вектор Родріга (вісь × кут) -> матриця 3x3
-        m = np.eye(4)
-        m[:3, :3] = rotation
-        m[:3, 3] = tvec.ravel()
-        board_in_camera = Pose(m)
         return arm_in_base @ self.camera_in_arm @ board_in_camera
+
+
+def solve_board_in_camera(
+    object_points: npt.NDArray[np.float64],
+    image_points: npt.NDArray[np.float64],
+    camera_matrix: npt.NDArray[np.float64],
+    dist_coeffs: npt.NDArray[np.float64],
+) -> tuple[Pose, float] | None:
+    """Поза пласкої борди відносно камери за парами «точка борди (мм, z = 0) ↔ піксель кадру»
+    і середній промах повз точки кадру, px. None, якщо solvePnP не знайшов пози."""
+    # IPPE: поза пласкої борди однією формулою; RefineLM: доточити за всіма точками
+    found, rvec, tvec = cv2.solvePnP(
+        object_points, image_points, camera_matrix, dist_coeffs, flags=cv2.SOLVEPNP_IPPE
+    )
+    if not found:
+        return None
+    rvec, tvec = cv2.solvePnPRefineLM(
+        object_points, image_points, camera_matrix, dist_coeffs, rvec, tvec
+    )
+    projected, _ = cv2.projectPoints(object_points, rvec, tvec, camera_matrix, dist_coeffs)
+    error_px = float(np.linalg.norm(projected.reshape(-1, 2) - image_points, axis=1).mean())
+    rotation, _ = cv2.Rodrigues(rvec)  # вектор Родріга (вісь × кут) -> матриця 3x3
+    m = np.eye(4)
+    m[:3, :3] = rotation
+    m[:3, 3] = tvec.ravel()
+    return Pose(m), error_px
 
 
 def get_final_pose_estimation(
