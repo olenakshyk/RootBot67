@@ -32,9 +32,9 @@ desktop.ini
 .env
 config/local.yaml
 
-# --- Somatic gripper driver (внутрішній протокол Somatic — не шаримо) ---
-src/rootbot/robot/gripper_somatic.py
-tests/robot/test_gripper_somatic.py
+# --- Private gripper drivers (closed protocol, not shared): any gripper_<name>.py ---
+src/rootbot/robot/gripper_*.py
+tests/robot/test_gripper_*.py
 
 # --- Calibration (specific to each workstation) ---
 config/calibration/*.yaml

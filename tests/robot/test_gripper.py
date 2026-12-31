@@ -138,23 +138,23 @@ def _import_fails_with(monkeypatch, missing: str) -> None:
     real_import = builtins.__import__
 
     def fake_import(name, *args, **kwargs):
-        if name == "rootbot.robot.gripper_somatic":
+        if name == "rootbot.robot.gripper_custom":
             raise ModuleNotFoundError(f"No module named '{missing}'", name=missing)
         return real_import(name, *args, **kwargs)
 
     monkeypatch.setattr(builtins, "__import__", fake_import)
 
 
-def test_somatic_driver_missing_is_fatal(monkeypatch):
-    _import_fails_with(monkeypatch, "rootbot.robot.gripper_somatic")
+def test_custom_driver_missing_is_fatal(monkeypatch):
+    _import_fails_with(monkeypatch, "rootbot.robot.gripper_custom")
     with pytest.raises(FatalError):
-        g.create_gripper({"robot": {"gripper": "somatic", "ip": "192.168.1.200"}})
+        g.create_gripper({"robot": {"gripper": "custom", "ip": "192.168.1.200"}})
 
 
-def test_somatic_driver_missing_dependency_propagates(monkeypatch):
+def test_custom_driver_missing_dependency_propagates(monkeypatch):
     _import_fails_with(monkeypatch, "some_driver_dependency")
     with pytest.raises(ModuleNotFoundError) as info:
-        g.create_gripper({"robot": {"gripper": "somatic", "ip": "192.168.1.200"}})
+        g.create_gripper({"robot": {"gripper": "custom", "ip": "192.168.1.200"}})
     assert info.value.name == "some_driver_dependency"
 
 

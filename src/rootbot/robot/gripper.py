@@ -3,7 +3,7 @@
 Варіанти:
   - mock      — без заліза, лише памʼятає позицію й пише в лог (для тестів і розробки без руки);
   - ufactory  — стандартний гріппер UFACTORY xArm через офіційний SDK (xarm-python-sdk);
-  - somatic   — гріппер Somatic (приватний драйвер gripper_somatic.py, протокол внутрішній).
+  - custom    — інший гріппер з приватним драйвером gripper_custom.py (протокол закритий).
 
 Решта коду знає лише Protocol `Gripper`, а не конкретний клас (як і `Arm` в arm.py),
 тож будь-який гріппер підставляється без змін в Orchestrator і Manipulator.
@@ -26,7 +26,7 @@ from rootbot.common.errors import FatalError, TemporaryError
 
 log = logging.getLogger(__name__)
 
-_SOMATIC_MODULE = "rootbot.robot.gripper_somatic"
+_CUSTOM_MODULE = "rootbot.robot.gripper_custom"
 
 
 class GripperStepTooSmall(ValueError):
@@ -37,7 +37,7 @@ ALREADY_THERE = 0.01  # різниця позицій, меншу за цю, в�
 
 
 class Gripper(Protocol):
-    """Що вміє будь-який гріппер (mock, ufactory, somatic). Розширюється разом з Manipulator."""
+    """Що вміє будь-який гріппер (mock, ufactory, custom). Розширюється разом з Manipulator."""
 
     def connect(self) -> None: ...
 
@@ -194,7 +194,7 @@ def create_gripper(cfg: dict) -> Gripper:
     robot.mock: true          -> MockGripper (пріоритет, як і для руки)
     robot.gripper: mock       -> MockGripper
     robot.gripper: ufactory   -> UFactoryGripper(robot.ip, robot.ufactory_gripper)
-    robot.gripper: somatic    -> SomaticGripper(robot.ip)  (приватний gripper_somatic.py)
+    robot.gripper: custom     -> CustomGripper(robot.ip)  (приватний gripper_custom.py)
     """
     robot = cfg["robot"]
     kind = "mock" if robot.get("mock", False) else robot.get("gripper", "mock")
@@ -212,15 +212,15 @@ def create_gripper(cfg: dict) -> Gripper:
             ip, hw["max_pulse"], hw["speed_rpm"], hw["timeout_s"], hw.get("min_step", 0.0)
         )
 
-    if kind == "somatic":
+    if kind == "custom":
         try:
-            from rootbot.robot.gripper_somatic import SomaticGripper
+            from rootbot.robot.gripper_custom import CustomGripper
         except ModuleNotFoundError as exc:
-            if exc.name != _SOMATIC_MODULE:
+            if exc.name != _CUSTOM_MODULE:
                 raise
             raise FatalError(
-                "somatic gripper is not available: gripper_somatic.py is not in this repository"
+                "custom gripper is not available: gripper_custom.py is not in this repository"
             ) from exc
-        return SomaticGripper(ip)
+        return CustomGripper(ip)
 
-    raise FatalError(f"unknown robot.gripper: '{kind}' (expected mock | ufactory | somatic)")
+    raise FatalError(f"unknown robot.gripper: '{kind}' (expected mock | ufactory | custom)")
