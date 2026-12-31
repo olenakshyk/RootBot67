@@ -143,7 +143,7 @@ def test_piece_outside_the_board_gets_no_clearing():
 
 def test_supply_is_only_bot_warriors_inside_the_area():
     v = view(x0=-200)
-    area = BoardRect(-150, 0, 0, 440)
+    area = BoardRect(-150, 0, 0, 545)
     cat = BoardPoint(-50, 100)
     boxes = [
         box_at(cat, v=v),
@@ -161,13 +161,13 @@ def test_supply_is_only_bot_warriors_inside_the_area():
 def test_supply_keeps_known_cats_the_frame_does_not_see():
     hidden, gone = BoardPoint(-50, -30), BoardPoint(-50, 100)
     d = detector([view(x0=-200)], [[]])  # кадр бачить y від 0
-    cats, _ = d.find_supply(FRAME, BoardRect(-150, -50, 0, 440), [hidden, gone])
+    cats, _ = d.find_supply(FRAME, BoardRect(-150, -50, 0, 545), [hidden, gone])
     assert cats == [hidden]
 
 
 def test_supply_without_the_board_on_the_frame_is_an_error():
     with pytest.raises(TemporaryError, match="see the board"):
-        detector([None], []).find_supply(FRAME, BoardRect(-150, 0, 0, 440))
+        detector([None], []).find_supply(FRAME, BoardRect(-150, 0, 0, 545))
 
 
 def test_score_marker_on_the_board_gets_no_clearing():
