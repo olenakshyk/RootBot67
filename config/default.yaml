@@ -114,6 +114,10 @@ calibration:
     dictionary: null         # marker set, OpenCV name, e.g. DICT_5X5_100 - TBD
     min_corners: 12          # fewer square corners seen (a 7x5 board has 24) -> frame skipped
     max_reprojection_px: 1   # found pose misses the corners by more on average -> frame skipped
+  intrinsics:                # scripts/calibrate_camera.py (docs/calibration.md, step 1)
+    min_views: 15            # fewer good frames -> no result (aim for 20-30)
+    max_rms_px: 0.5          # larger reprojection error -> result not saved
+    coverage_grid: [3, 3]    # columns, rows: the script shows how many board corners fell in each part
   hand_eye:                  # scripts/calibrate_hand_eye.py
     min_samples: 10          # fewer good shots -> no result (aim for 15-20)
     min_tilt_deg: 5          # the arm must tilt around different axes at least this much - TBD
