@@ -1,0 +1,24 @@
+# Camera intrinsics from scripts/calibrate_camera.py (ChArUco, docs/calibration.md)
+source: data/intrinsics/2026-12-30_18-44-23
+date: '2026-12-30'
+views: 32
+rms_px: 0.3755
+resolution:
+- 1920
+- 1080
+camera_matrix:
+- - 1356.191
+  - 0.0
+  - 952.315
+- - 0.0
+  - 1355.326
+  - 554.228
+- - 0.0
+  - 0.0
+  - 1.0
+dist_coeffs:
+- 0.109958
+- -0.220568
+- 0.003877
+- -0.000912
+- 0.0

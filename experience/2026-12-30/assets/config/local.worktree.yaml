@@ -1,0 +1,47 @@
+# Overrides of config/default.yaml for this workstation (not committed).
+# Template: config/local.example.yaml.
+
+robot:
+  ip: "192.168.1.201"        # xArm Studio: http://192.168.1.201:18333
+  gripper: somatic           # Somatic gripper on this arm (private driver robot/gripper_somatic.py)
+  # Somatic gripper + camera, from the controller's payload identification (iden_tcp_load, 30.12)
+  tcp_load: {weight_kg: 1.761, center_mm: [2.6, -19.4, 96.3]}
+  # mock: true               # no arm: motions are only logged
+  # --- first pick & place test (PR #112 worktree): slow ---
+  joint_speed_deg_s: 20
+  speed_mm_s: 60
+  debug_speed_mm_s: 60
+  lift_mm: 10                # +50 from the scan pose (z 733) has no IK
+  # Pincer: URDF says 435 mm at a cat-wide gap, but the first grasp (30.12) was 3-4 cm too high,
+  # so the real fingertips at the grasp are ~400 mm below the flange
+  tool_length_mm: 400
+  heights_mm:
+    grasp: 7                 # 12 was a bit high (30.12)
+    release: 16              # closed fingers hang lower than open ones: release at 4 pushed into the board (30.12)
+  floor_z_mm: 405            # flange never below: tips (~400 mm down) stay above the board top
+  grasp:
+    open_position: 1.0
+    close_position:
+      warrior: 0.08          # 0.15, then 0.10 closed too little on a cat (30.12)
+    empty_below: 0.03
+    descend_speed_mm_s: 20
+  gripper_fingers:
+    somatic:                 # pincer fingertip boxes from the URDF
+      tip_width_mm: 21
+      tip_thickness_mm: 37
+      max_opening_mm: 54
+
+calibration:
+  charuco:                   # our printed board (scripts/calibrate_hand_eye.py)
+    squares: [6, 6]          # columns, rows
+    dictionary: DICT_4X4_50
+    square_mm: 45.83         # 6 squares = 275 mm (ruler, 30.12)
+    marker_mm: 34.5          # side of a marker inside a white square, measured
+
+vision:
+  # first test: printed orange trees on the board come out as cats at 0.4-0.73, real cats 0.84-0.86
+  min_confidence: 0.6
+  sure_confidence: 0.6
+
+camera:
+  source: pipewire           # librealsense gives no frames on USB 2, PipeWire does

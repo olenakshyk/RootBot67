@@ -1,0 +1,25 @@
+# Overrides of config/default.yaml for this workstation (not committed).
+# Template: config/local.example.yaml.
+
+robot:
+  ip: "192.168.1.201"        # xArm Studio: http://192.168.1.201:18333
+  gripper: somatic           # Somatic gripper on this arm (private driver robot/gripper_somatic.py)
+  # Somatic gripper + camera, from the controller's payload identification (iden_tcp_load, 30.12)
+  tcp_load: {weight_kg: 1.761, center_mm: [2.6, -19.4, 96.3]}
+  # mock: true               # no arm: motions are only logged
+
+calibration:
+  charuco:                   # our printed board (scripts/calibrate_hand_eye.py)
+    squares: [6, 6]          # columns, rows
+    dictionary: DICT_4X4_50
+    square_mm: 45.83         # 6 squares = 275 mm (ruler, 30.12)
+    marker_mm: 34.5          # side of a marker inside a white square, measured
+
+camera:
+  source: pipewire           # librealsense gives no frames on USB 2, PipeWire does
+  # serial: "000000000000"   # RealSense serial number, only if several cameras are connected
+  # exposure: 156            # fill in from scripts/check_camera.py
+  # white_balance: 4600
+
+# operator_server:
+#   port: 8001               # only if 8000 is taken on this laptop

@@ -1,0 +1,11 @@
+source: near-vertical shots 18-49-52 + fast (x, y, rotation), z from all 101 incl.
+  tilts; square 45.83 mm; board on the table z ~ 0
+camera_in_arm:
+  xyz_mm:
+  - -39.25674449561495
+  - -94.8494970818019
+  - -6.510959733153834
+  rpy_deg:
+  - -5.458324066843493
+  - -0.16827963731327983
+  - 0.4058886593088857
