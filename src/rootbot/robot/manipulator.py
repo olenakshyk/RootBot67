@@ -125,7 +125,7 @@ class ArmManipulator:
         assert isinstance(task.source, BoardPoint) and isinstance(task.target, BoardPoint)
         lowest = min(self.s.grasp_mm, self.s.release_mm)
         for point in (task.source, task.target):
-            pose = self._pose(point, lowest, board_in_base)
+            pose = self.pose_at(point, lowest, board_in_base)
             check_floor(pose, self.arm.floor_z_mm, "Manipulator")
         held = self.pick(task.source, task.kind, board_in_base)
         self.place(task.target, board_in_base)
@@ -137,40 +137,43 @@ class ArmManipulator:
         """Взяти фігурку в точці дошки; позиція гріппера після закриття. PickError — нічого."""
         close = self.s.close_position[kind]
         self.gripper.set_position(self.s.open_position)
-        self._down_to(point, self.s.grasp_mm, board_in_base)
+        self.go_down(point, self.s.grasp_mm, board_in_base)
         self.gripper.set_position(close)
         held = self.gripper.get_position()
-        self._up(point, board_in_base)
+        self.go_up(point, board_in_base)
         if held <= close + self.s.empty_below:
             raise PickError(f"nothing in the gripper (closed to {held:.3f}, target {close})")
         return held
 
     def place(self, point: BoardPoint, board_in_base: Pose) -> None:
         """Поставити фігурку в точці дошки й відпустити."""
-        self._down_to(point, self.s.release_mm, board_in_base)
+        self.go_down(point, self.s.release_mm, board_in_base)
         self.gripper.set_position(self.s.open_position)
-        self._up(point, board_in_base)
+        self.go_up(point, board_in_base)
 
-    def _down_to(self, point: BoardPoint, height_mm: float, board_in_base: Pose) -> None:
-        """Угору (якщо нижче безпечної висоти) -> над точкою -> до approach -> повільно
-        до height_mm."""
+    def go_above(self, point: BoardPoint, board_in_base: Pose) -> None:
+        """Угору (якщо нижче безпечної висоти) -> над точкою на безпечній висоті."""
         here = self.arm.tcp_pose().to_xyz_rpy()
-        safe = self._pose(point, self.s.safe_mm, board_in_base)
+        safe = self.pose_at(point, self.s.safe_mm, board_in_base)
         if here[2] < safe[2]:
             self._move([here[0], here[1], safe[2], *here[3:]])
         self._move(safe)
-        self._move(self._pose(point, self.s.approach_mm, board_in_base))
-        target = self._pose(point, height_mm, board_in_base)
+
+    def go_down(self, point: BoardPoint, height_mm: float, board_in_base: Pose) -> None:
+        """Над точкою -> до approach -> повільно до height_mm."""
+        self.go_above(point, board_in_base)
+        self._move(self.pose_at(point, self.s.approach_mm, board_in_base))
+        target = self.pose_at(point, height_mm, board_in_base)
         self._move(target, self.s.descend_speed_mm_s)
 
-    def _up(self, point: BoardPoint, board_in_base: Pose) -> None:
-        self._move(self._pose(point, self.s.safe_mm, board_in_base), self.s.descend_speed_mm_s)
+    def go_up(self, point: BoardPoint, board_in_base: Pose) -> None:
+        self._move(self.pose_at(point, self.s.safe_mm, board_in_base), self.s.descend_speed_mm_s)
 
     def _move(self, pose: list[float], speed_mm_s: float | None = None) -> None:
         """Лінійний рух TCP у позу x, y, z, roll, pitch, yaw (мм, градуси)."""
         self.arm.move_pose(Pose.from_xyz_rpy(*pose), speed_mm_s)
 
-    def _pose(self, point: BoardPoint, height_mm: float, board_in_base: Pose) -> list[float]:
+    def pose_at(self, point: BoardPoint, height_mm: float, board_in_base: Pose) -> list[float]:
         """Поза TCP, коли кінчики пальців на height_mm над точкою дошки."""
         x, y, z = board_point_to_pos_in_base(point, board_in_base, height_mm)
         yaw = self.arm.tcp_pose().to_xyz_rpy()[5]

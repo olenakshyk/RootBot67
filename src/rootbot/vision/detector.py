@@ -17,7 +17,8 @@
 3. refine(observation, frames) — лише після detect(): розпізнає нові кадри й оновлює галявини,
    які на них видно цілком.
 
-Рамка -> точка основи -> мм дошки -> найближча галявина (види ON_CLEARINGS, точки в межах дошки).
+Рамка -> точка основи (з поправкою на висоту фігурки, коли відома поза камери; інакше низ
+рамки) -> мм дошки -> найближча галявина (види ON_CLEARINGS, точки в межах дошки).
 Та сама фігурка з різних кадрів (фракція, вид, ближче за vision.merge_mm) — одна фігурка.
 Вид і точка кожної фігурки з `pieces` і Keep, по фракціях, — у `positions` (з них Orchestrator
 будує карту дошки BoardMap).
@@ -45,6 +46,7 @@ from rootbot.vision.board_pose import (
     get_final_pose_estimation,
 )
 from rootbot.vision.camera import ScanFrame
+from rootbot.vision.geometry import parse_piece_heights, piece_base_point
 from rootbot.vision.observation import (
     BoardObservation,
     PiecePosition,
@@ -116,6 +118,7 @@ class Detector:
         clearing_margin: float,
         mask_mm_per_px: float,
         max_pose_spread_mm: float,
+        piece_heights_mm: dict[PieceKind, float],
         finger_zone: tuple[float, float, float, float] | None = None,
     ) -> None:
         self.board = board
@@ -129,6 +132,7 @@ class Detector:
         self.clearing_margin = clearing_margin
         self.mask_mm_per_px = mask_mm_per_px
         self.max_pose_spread_mm = max_pose_spread_mm
+        self.piece_heights_mm = piece_heights_mm  # висота центру фігурки над дошкою
         # частки кадру x0, x1, y0, y1, де пальці гріппера (камера на руці): модель бачить
         # фігурки й у них, тож рамки з центром тут відкидаються; None — не відкидати
         self.finger_zone = finger_zone
@@ -271,13 +275,30 @@ class Detector:
                     continue  # нічиє (кубик) — не фігурка на галявині
                 if box.kind not in ON_CLEARINGS:
                     continue  # маркер рахунку стоїть на доріжці рахунку
-                point = v.homography.to_board_mm(*box.base_px())
+                point = v.homography.to_board_mm(*self._base_px(box, v))
                 clearing = self._clearing_at(point)
                 if clearing is not None:
                     located.append(
                         _Located(i, clearing, box.faction, box.kind, point, box.confidence)
                     )
         return located
+
+    def _base_px(self, box: PieceBox, view: View) -> tuple[float, float]:
+        """Точка основи фігурки на кадрі. Низ рамки — край фігурки, а не основа, тож коли поза
+        дошки з цього кадру відома, береться точка з поправкою на висоту фігурки."""
+        estimator, arm_in_base = self.pose_estimator, view.frame.arm_in_base
+        if estimator is None or arm_in_base is None or view.board_pose is None:
+            return box.base_px()
+        camera_in_base = arm_in_base @ estimator.camera_in_arm
+        board_in_camera = camera_in_base.inverse() @ view.board_pose
+        return piece_base_point(
+            box,
+            self.piece_heights_mm[box.kind],
+            estimator.camera_matrix,
+            estimator.dist_coeffs,
+            board_in_camera.rotation,
+            board_in_camera.translation,
+        )
 
     def _on_fingers(self, box: PieceBox, w: int, h: int) -> bool:
         """Центр рамки в зоні пальців гріппера (vision.finger_zone)."""
@@ -376,5 +397,6 @@ def create_detector(cfg: dict, board: Board, model: PieceDetectorModel) -> Detec
         clearing_margin=v["clearing_margin"],
         mask_mm_per_px=v["mask_mm_per_px"],
         max_pose_spread_mm=v["board_pose"]["max_spread_mm"],
+        piece_heights_mm=parse_piece_heights(v["piece_heights_mm"]),
         finger_zone=tuple(v["finger_zone"]) if v.get("finger_zone") else None,
     )

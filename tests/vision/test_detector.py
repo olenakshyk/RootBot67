@@ -81,6 +81,7 @@ def detector(views, boxes, poses=()):
         clearing_margin=0.04,
         mask_mm_per_px=2,
         max_pose_spread_mm=5,
+        piece_heights_mm=dict.fromkeys(PieceKind, 11.0),
     )
 
 
@@ -352,3 +353,27 @@ def test_refine_keeps_the_board_pose_when_fusing_fails():
     d.model.boxes = [[]]
     refined, _ = d.refine(obs, [FRAME])  # обидва кадри далі за 5 мм від медіани: зведення порожнє
     assert refined.board_pose.translation == pytest.approx((300, 0, 0))
+
+
+def test_known_camera_pose_corrects_for_the_piece_height():
+    """Камера просто згори (1 px = 1 мм на дошці): центр рамки збоку від осі зсунутий від основи.
+    З позою камери точка — центр основи."""
+    height, distance, axis = 11.0, 600.0, (285.0, 220.0)
+    board_in_camera = Pose.from_xyz_rpy(-axis[0], -axis[1], distance, 0, 0, 0)
+    arm_in_base = Pose.from_xyz_rpy(300, 50, 700, 180, 0, 90)
+    camera_in_arm = Pose.from_xyz_rpy(60, -20, 40, 0, 5, 90)
+
+    class Overhead(FakePoseEstimator):
+        camera_matrix = np.array([[distance, 0, axis[0]], [0, distance, axis[1]], [0, 0, 1.0]])
+        dist_coeffs = np.zeros(5)
+
+    base = near(C1)
+    k = distance / (distance - height)  # центр фігурки ближче до камери, ніж дошка
+    cx, cy = axis[0] + (base.x - axis[0]) * k, axis[1] + (base.y - axis[1]) * k
+    box = PieceBox(cx - 8, cy - 8, cx + 8, cy + 8, BOT, PieceKind.WARRIOR, 0.9)
+    d = detector([view()], [[box]])
+    d.pose_estimator = Overhead([arm_in_base @ camera_in_arm @ board_in_camera])
+    d.pose_estimator.camera_in_arm = camera_in_arm
+    d.add_frames([ScanFrame(FRAME.image, arm_in_base)])
+    obs, _ = d.detect()
+    assert rounded(all_points(obs.positions[C1])) == rounded([base])
