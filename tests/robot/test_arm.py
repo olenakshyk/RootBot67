@@ -69,7 +69,7 @@ class FakeAPI:
 
     def set_fence_mode(self, on):
         self.calls.append(("set_fence_mode", on))
-        return self._code("set_fence_mode")
+        return [self._code("set_fence_mode")]  # як у SDK 1.18: сира відповідь, список з кодом
 
     def get_servo_angle(self, is_radian):
         return self._code("get_servo_angle"), self.angles + [0.0]  # SDK дає ще й 8-й

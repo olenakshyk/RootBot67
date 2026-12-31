@@ -475,9 +475,17 @@ class XArm:
         self._call("set_state", STATE_READY)
 
     def _call(self, name: str, *args: Any, **kwargs: Any) -> Any:
-        """Виклик SDK з перевіркою коду. Повертає дані, якщо SDK віддає (code, data)."""
+        """Виклик SDK з перевіркою коду. Повертає дані, якщо SDK віддає (code, data).
+
+        Деякі виклики (set_fence_mode) віддають сиру відповідь контролера: список з кодом першим.
+        """
         result = getattr(self.api, name)(*args, **kwargs)
-        code, data = result if isinstance(result, tuple) else (result, None)
+        if isinstance(result, tuple):
+            code, data = result
+        elif isinstance(result, list):
+            code, data = result[0], None
+        else:
+            code, data = result, None
         if code != 0:
             error = describe_error(self.api.error_code)
             raise ArmError(
