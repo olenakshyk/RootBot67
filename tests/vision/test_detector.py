@@ -27,11 +27,11 @@ def view(x0=0.0, y0=0.0, w=600, h=600):
     """Кадр, де піксель = мм дошки зі зсувом (x0, y0): видно прямокутник x0..x0+w, y0..y0+h."""
     to_board = np.array([[1.0, 0, x0], [0, 1.0, y0], [0, 0, 1.0]])
     no_points = np.empty((0, 2), np.float32)
-    return BoardHomography(to_board, (w, h), (570.0, 440.0), no_points, no_points, 1.0)
+    return BoardHomography(to_board, (w, h), (600.0, 545.0), no_points, no_points, 1.0)
 
 
 class FakeBoardDetector:
-    board_size_mm = (570.0, 440.0)
+    board_size_mm = (600.0, 545.0)
 
     def __init__(self, views):
         self.views = list(views)
@@ -136,7 +136,7 @@ def test_piece_just_outside_the_circle_goes_to_the_nearest_clearing():
 
 
 def test_piece_outside_the_board_gets_no_clearing():
-    obs, _ = scan_and_detect(detector([view()], [[box_at(BoardPoint(5, 450))]]))
+    obs, _ = scan_and_detect(detector([view()], [[box_at(BoardPoint(5, 560))]]))
     assert all(pieces == {} for pieces in obs.pieces.values())
 
 
@@ -177,7 +177,7 @@ def test_coverage_completes_over_two_calls_then_model_runs_once_on_all_frames():
 
 
 def test_97_percent_of_target_is_enough():
-    d = detector([view(w=564)], [[]])  # не дістає ~1 % дошки праворуч
+    d = detector([view(w=594)], [[]])  # не дістає ~1 % дошки праворуч
     assert d.add_frames([FRAME]) is None
 
 

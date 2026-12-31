@@ -41,7 +41,7 @@ def test_base_point_is_below_piece_centre():
 
 def test_default_piece_heights():
     heights = parse_piece_heights(load_config()["vision"]["piece_heights_mm"])
-    assert heights[PieceKind.WARRIOR] == 11
+    assert heights[PieceKind.WARRIOR] == 10.5
     assert heights[PieceKind.PAWN] == 12
     assert heights[PieceKind.DIE] == 8
     assert set(heights) == set(PieceKind)
