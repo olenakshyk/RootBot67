@@ -65,3 +65,7 @@ logs/
 .label-env/
 notebooks/learn_cv/data/
 .ipynb_checkpoints/
+
+# Real-world experiments (experience/README.md): raw data and private files never go to git
+experience/*/raw/
+experience/*/private/
