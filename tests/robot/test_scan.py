@@ -6,7 +6,7 @@ import pytest
 import yaml
 
 from rootbot.common.errors import FatalError
-from rootbot.common.types import BoardPoint, ClearingId, Pose
+from rootbot.common.types import BoardPoint, BoardRect, ClearingId, Pose
 from rootbot.robot.arm import UnreachableError
 from rootbot.robot.scan import Scanner, create_scanner
 from rootbot.robot.scan_poses import ScanPose, ScanPoseLibrary
@@ -90,6 +90,14 @@ def test_board_scan_is_one_frame_from_the_start_pose_with_the_flange_pose():
     assert names(arm) == ["start"]
     assert s.camera.shots == [arm.moves[0]]  # кадр після руху, а не до
     assert frame.arm_in_base is arm.moves[0]  # поза фланця, а не TCP
+
+
+def test_supply_is_one_frame_from_the_pose_that_sees_most_of_the_area():
+    left = pose("left", 1, -80, 20, {1})
+    s, arm = scanner([POSES[0], left, POSES[2]])
+    area = BoardRect(-60, 0, 0, 100)  # поза дошкою
+    assert len(s.scan(RecheckRequest([], [RecheckReason.SUPPLY], area=area))) == 1
+    assert names(arm) == ["right"]  # names() бере назву з POSES: на місці right тут left
 
 
 def test_not_visible_greedily_covers_the_uncovered_part():

@@ -1,15 +1,16 @@
 """Manipulator: точки дошки -> основа за позою дошки з огляду, висоти й підлога, захват,
 перевірки до руху, create_manipulator."""
 
+from dataclasses import replace
+
 import pytest
 
 from rootbot.common.errors import FatalError
-from rootbot.common.types import BoardPoint, PieceKind, Pose
+from rootbot.common.types import BoardPoint, BoardRect, PieceKind, Pose
 from rootbot.config import load_config
-from rootbot.robot.arm import BelowFloorError, MockArm
+from rootbot.robot.arm import ArmError, BelowFloorError, MockArm
 from rootbot.robot.gripper import MockGripper
 from rootbot.robot.manipulator import (
-    SUPPLY,
     ArmManipulator,
     GraspSettings,
     ManipulationError,
@@ -24,15 +25,22 @@ BOARD_IN_BASE = Pose.from_xyz_rpy(400, -200, 10, 180, 0, 0)
 SETTINGS = GraspSettings(
     safe_mm=80,
     approach_mm=20,
-    grasp_mm=8,
-    release_mm=2,
+    grasp_mm={PieceKind.WARRIOR: 8},
+    release_mm={PieceKind.WARRIOR: 2},
     tool_length_mm=100,
+    workspace_mm={"x": [100, 700], "y": [-450, 450], "z": [-20, 750]},
     open_position=1.0,
     close_position={PieceKind.WARRIOR: 0.15},
     empty_below=0.03,
     descend_speed_mm_s=20,
 )
 TASK = PieceMoveTask(BoardPoint(10, 20), BoardPoint(50, 60))
+WITH_BUILDING = replace(  # будівля: захват на 15, відпускає на 5, гріппер до 0.2
+    SETTINGS,
+    grasp_mm={**SETTINGS.grasp_mm, PieceKind.BUILDING: 15},
+    release_mm={**SETTINGS.release_mm, PieceKind.BUILDING: 5},
+    close_position={**SETTINGS.close_position, PieceKind.BUILDING: 0.2},
+)
 
 
 class RecordingArm(MockArm):
@@ -76,6 +84,24 @@ def test_points_go_through_the_board_pose_with_heights_above_the_board():
     assert all(pose[3:] == [180, 0, 90] for pose, _ in m.arm.moves)
 
 
+def test_lower_surface_lowers_approach_grasp_and_release_but_not_safe():
+    m = manipulator()
+    m.move(replace(TASK, source_surface_mm=-3, target_surface_mm=-5), BOARD_IN_BASE)
+    tcp = [pose[:3] for pose, _ in m.arm.moves]
+    assert tcp[:3] == [[410, -220, 190], [410, -220, 127], [410, -220, 115]]
+    assert tcp[3] == [410, -220, 190]
+    assert tcp[4:7] == [[450, -260, 190], [450, -260, 125], [450, -260, 107]]
+    assert tcp[-1] == [450, -260, 190]
+
+
+def test_grasp_and_release_heights_are_those_of_the_piece_kind():
+    m = manipulator(settings=WITH_BUILDING)
+    m.move(replace(TASK, kind=PieceKind.BUILDING), BOARD_IN_BASE)
+    tcp = [pose[:3] for pose, _ in m.arm.moves]
+    assert tcp[2] == [410, -220, 125] and tcp[6] == [450, -260, 115]
+    assert m.gripper.calls == [1.0, 0.2, 1.0]
+
+
 def test_arm_below_safe_height_goes_straight_up_first():
     arm = RecordingArm()
     arm._pose = Pose.from_xyz_rpy(300, 50, 150, 180, 0, 90)
@@ -104,6 +130,13 @@ def test_task_below_the_floor_is_refused_by_the_arm_rule_before_any_motion():
     assert m.arm.moves == [] and m.gripper.calls == []
 
 
+def test_floor_is_checked_above_the_surface_under_the_piece():
+    m = manipulator(arm=RecordingArm(floor_z_mm=110))  # release 112 на дошці, 109 на столі
+    with pytest.raises(BelowFloorError, match="below the floor"):
+        m.move(replace(TASK, target_surface_mm=-3), BOARD_IN_BASE)
+    assert m.arm.moves == [] and m.gripper.calls == []
+
+
 def test_empty_gripper_is_a_pick_error_after_going_up():
     m = manipulator(gripper=HoldingGripper(held=0.0))
     with pytest.raises(PickError, match="nothing in the gripper"):
@@ -115,8 +148,6 @@ def test_empty_gripper_is_a_pick_error_after_going_up():
     ("task", "board_in_base", "match"),
     [
         (TASK, None, "board pose unknown"),
-        (PieceMoveTask(SUPPLY, BoardPoint(1, 2)), BOARD_IN_BASE, "supply point unknown"),
-        (PieceMoveTask(BoardPoint(1, 2), SUPPLY), BOARD_IN_BASE, "supply point unknown"),
         (PieceMoveTask(TASK.source, TASK.target, PieceKind.BUILDING), BOARD_IN_BASE, "building"),
     ],
 )
@@ -127,11 +158,74 @@ def test_refused_before_any_motion(task, board_in_base, match):
     assert m.arm.moves == [] and m.gripper.calls == []
 
 
+@pytest.mark.parametrize("missing", ["grasp", "release"])
+def test_kind_without_heights_is_refused_before_any_motion(missing):
+    field = f"{missing}_mm"
+    m = manipulator(settings=replace(WITH_BUILDING, **{field: getattr(SETTINGS, field)}))
+    with pytest.raises(ManipulationError, match=f"robot.heights_mm.{missing} has no building"):
+        m.move(replace(TASK, kind=PieceKind.BUILDING), BOARD_IN_BASE)
+    assert m.arm.moves == [] and m.gripper.calls == []
+
+
+class IkArm(RecordingArm):
+    """Пам'ятає пози, для яких питали кути; на висоті z — розв'язку немає (error None) або
+    помилка error."""
+
+    def __init__(self, z=None, error=None) -> None:
+        super().__init__()
+        self.z, self.error = z, error
+        self.asked: list[list[float]] = []
+
+    def inverse_kinematics(self, pose):
+        xyz_rpy = pose.to_xyz_rpy()
+        self.asked.append([round(v, 6) for v in xyz_rpy])
+        if round(xyz_rpy[2]) == self.z:
+            if self.error:
+                raise self.error
+            return None
+        return self.joints()
+
+
+NEAR = BoardRect(-150, 50, 0, 200)  # найдальший кут (0, 200) -> (400, -400) основи
+
+
+def test_reach_is_checked_at_the_farthest_corner_on_both_heights_without_moving():
+    m = manipulator(arm=IkArm())
+    assert m.can_reach(NEAR, 0, BOARD_IN_BASE)
+    # дошка 10 + safe 80 або release 2 + tool_length 100
+    assert m.arm.asked == [[400, -400, 190, 180, 0, 90], [400, -400, 112, 180, 0, 90]]
+    assert m.arm.moves == []
+
+
+def test_reach_low_height_is_above_the_surface():
+    m = manipulator(arm=IkArm())
+    assert m.can_reach(NEAR, -3, BOARD_IN_BASE)
+    assert m.arm.asked == [[400, -400, 190, 180, 0, 90], [400, -400, 109, 180, 0, 90]]
+
+
+def test_outside_the_workspace_is_unreachable():
+    m = manipulator(arm=IkArm())
+    assert not m.can_reach(BoardRect(-150, 50, 0, 260), 0, BOARD_IN_BASE)  # y -460
+    assert m.arm.asked == []
+
+
+@pytest.mark.parametrize("z", [190, 112])
+def test_no_ik_solution_is_unreachable_but_an_arm_error_stays_an_error(z):
+    assert not manipulator(arm=IkArm(z)).can_reach(NEAR, 0, BOARD_IN_BASE)
+    with pytest.raises(ArmError, match="timeout"):
+        manipulator(arm=IkArm(z, ArmError("timeout"))).can_reach(NEAR, 0, BOARD_IN_BASE)
+
+
+def test_reach_needs_the_board_pose():
+    with pytest.raises(ManipulationError, match="board pose unknown"):
+        manipulator().can_reach(NEAR, 0, None)
+
+
 def test_mock_manipulator_only_logs(caplog):
+    assert MockManipulator().can_reach(NEAR, 0, None)
     with caplog.at_level("INFO"):
         MockManipulator().move(TASK, None)
-        MockManipulator().move(PieceMoveTask(SUPPLY, BoardPoint(1, 2)), None)
-    assert caplog.text.count("MockManipulator") == 2
+    assert caplog.text.count("MockManipulator") == 1
 
 
 def test_real_arm_without_floor_does_not_start():

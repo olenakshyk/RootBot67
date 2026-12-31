@@ -31,6 +31,11 @@ match_mm (vision.merge_mm).
 це для взяття менше відомих місць котів бота, не зайнятих цілями, ніж треба взяти, а для
 постановки — галявина, якої ще не покрив жоден огляд (BoardMap.scanned).
 
+Запас (SUPPLY) — коти бота в прямокутнику supply_zone на столі збоку від дошки (supply_zone_of).
+Зону дає Orchestrator раз на партію, котів у ній — process_supply; далі запас поводиться як ще
+одна галявина: набір бере звідти кота, навколо якого найбільше місця, втрати стають на вільні місця
+зони, done оновлює картину.
+
 Доріжка рахунку (board.score_track_mm) порожня — жетон рахунку бота не рухається, з попередженням;
 інакше в ній рівно game.win_points + 1 клітинка (0..win_points).
 """
@@ -49,22 +54,26 @@ from rootbot.app.collisions.grasp_planner import GraspPlanner
 from rootbot.app.collisions.gripper_fingers import FingerGeometry, create_finger_geometry
 from rootbot.app.collisions.map2d import Map2D
 from rootbot.common.errors import FatalError, TemporaryError
-from rootbot.common.types import BoardPoint, ClearingId, PieceKind
+from rootbot.common.types import BoardPoint, BoardRect, ClearingId, PieceKind
 from rootbot.game.actions import Move, Recruit
 from rootbot.game.board import Board
 from rootbot.game.state import BOT
-from rootbot.robot.manipulator import SUPPLY, Location, PieceMoveTask
+from rootbot.robot.manipulator import PieceMoveTask
 from rootbot.vision.observation import BoardObservation
 
 log = logging.getLogger(__name__)
 
+SUPPLY: Literal["supply"] = "supply"  # запас котів бота на столі
+Place = ClearingId | Literal["supply"]
+
 
 class ClearingNeedsScan(TemporaryError):
-    """Планувальник не знає галявину clearing досить, щоб узяти з неї чи поставити на неї:
-    Orchestrator оглядає її й повторює крок."""
+    """Планувальник не знає галявину clearing (або запас, SUPPLY) досить, щоб узяти з неї чи
+    поставити на неї: Orchestrator оглядає її й повторює крок."""
 
-    def __init__(self, clearing: ClearingId, reason: str) -> None:
-        super().__init__(f"clearing {clearing} needs a scan: {reason}")
+    def __init__(self, clearing: Place, reason: str) -> None:
+        what = "supply" if clearing == SUPPLY else f"clearing {clearing} needs a scan"
+        super().__init__(f"{what}: {reason}")
         self.clearing = clearing
 
 
@@ -73,8 +82,8 @@ class _Goal:
     """Заплановане переміщення й галявини його кінців (SUPPLY — запас, None — доріжка рахунку)."""
 
     task: PieceMoveTask
-    source: ClearingId | Literal["supply"] | None
-    target: ClearingId | Literal["supply"] | None
+    source: Place | None
+    target: Place | None
 
 
 class MovePlanner:
@@ -88,6 +97,8 @@ class MovePlanner:
         plan_spot_step_mm: float,
         grasp_yaw_step_deg: int,
         match_mm: float,
+        supply_spacing_mm: float,
+        supply_surface_mm: float,
     ) -> None:
         self.board = board
         self.board_map = board_map  # що де стоїть на дошці; веде Orchestrator, тут лише читання
@@ -97,7 +108,11 @@ class MovePlanner:
         self.plan_spot_step_mm = plan_spot_step_mm  # крок між кандидатами на вільне місце
         # та сама фігурка в різних оглядах: точки ближче за це (vision.merge_mm)
         self.match_mm = match_mm
-        self.bot_positions: dict[ClearingId, list[BoardPoint]] = {}  # де коти бота
+        # мін. відстань між центрами котів у зоні запасу (кіт + пальці), supply.spacing_mm
+        self.supply_spacing_mm = supply_spacing_mm
+        self.supply_surface_mm = supply_surface_mm  # стіл під запасом відносно площини дошки
+        self.supply_zone: BoardRect | None = None  # де запас; None — ще не шукали
+        self.bot_positions: dict[Place, list[BoardPoint]] = {}  # де коти бота
         self._goals: list[_Goal] = []
 
     def process(
@@ -113,6 +128,10 @@ class MovePlanner:
             self.bot_positions[c] = [
                 pos.point for pos in here.get(BOT, []) if pos.kind == PieceKind.WARRIOR
             ]
+
+    def process_supply(self, cats: list[BoardPoint]) -> None:
+        """Коти, які зараз стоять у зоні запасу; цілі лишаються як є."""
+        self.bot_positions[SUPPLY] = list(cats)
 
     @property
     def goals(self) -> list[PieceMoveTask]:
@@ -132,12 +151,15 @@ class MovePlanner:
         """Цілі: recruit.count котів із запасу на вільні місця recruit.clearing."""
         self._require_scanned(recruit.clearing)
         c = recruit.clearing
-        return [self._plan(SUPPLY, SUPPLY, self.free_spot(c), c) for _ in range(recruit.count)]
+        sources = self._take(SUPPLY, recruit.count)
+        return [self._plan(point, SUPPLY, self.free_spot(c), c) for point in sources]
 
     def remove(self, clearing: ClearingId, count: int) -> list[PieceMoveTask]:
-        """Втрати бота, цілі: воїни з галявини назад у запас."""
+        """Втрати бота, цілі: воїни з галявини назад на вільні місця запасу."""
+        sources, spots = self._take(clearing, count), self.supply_spots(count)
         return [
-            self._plan(point, clearing, SUPPLY, SUPPLY) for point in self._take(clearing, count)
+            self._plan(point, clearing, spot, SUPPLY)
+            for point, spot in zip(sources, spots, strict=True)
         ]
 
     def done(self, task: PieceMoveTask) -> tuple[ClearingId | None, ClearingId | None]:
@@ -150,12 +172,12 @@ class MovePlanner:
         if goal is None:
             raise ValueError(f"not a pending goal: {task}")
         self._goals.remove(goal)
-        source = None if goal.source in (SUPPLY, None) else goal.source
-        target = None if goal.target in (SUPPLY, None) else goal.target
-        if source is not None:
-            self._release(source, task.source)
-        if target is not None:
-            self.bot_positions.setdefault(target, []).append(task.target)
+        source = None if goal.source == SUPPLY else goal.source
+        target = None if goal.target == SUPPLY else goal.target
+        if goal.source is not None:
+            self._release(goal.source, task.source)
+        if goal.target is not None:
+            self.bot_positions.setdefault(goal.target, []).append(task.target)
         return source, target
 
     def drop_goals(self) -> None:
@@ -218,6 +240,31 @@ class MovePlanner:
             return False  # тут уже стоїть такий самий кіт; GraspPlanner узяв би його за цього
         return self.grasp.fits(map2d, cat) and self.grasp.grasp_yaw(map2d, cat) is not None
 
+    def supply_spots(self, count: int) -> list[BoardPoint]:
+        """count вільних місць зони запасу, від її центру назовні: не ближче за supply_spacing_mm
+        до котів, до місць цілей і одне до одного, не ближче за supply_spacing_mm / 2 до краю
+        дошки. Стільки немає — ClearingNeedsScan."""
+        if not count:
+            return []
+        self._require_scanned(SUPPLY)
+        zone = self.supply_zone
+        assert zone is not None
+        spacing = self.supply_spacing_mm
+        center = BoardPoint((zone.x0 + zone.x1) / 2, (zone.y0 + zone.y1) / 2)
+        planned = [goal.task.target for goal in self._goals if goal.target == SUPPLY]
+        taken = self.bot_positions[SUPPLY] + planned
+        spots: list[BoardPoint] = []
+        for r, ring in _rings(center, spacing / 2):
+            if r > center.distance_to(zone.corners()[0]):
+                break
+            for point in ring:
+                fits = zone.contains(point) and point.x <= -spacing / 2
+                if fits and _clearance(point, taken + spots) >= spacing:
+                    spots.append(point)
+                    if len(spots) == count:
+                        return spots
+        raise ClearingNeedsScan(SUPPLY, f"{len(spots)} free spots in its zone, {count} needed")
+
     def _counts_as(self, point: BoardPoint, clearing: ClearingId) -> bool:
         """Точка лежить на дошці й ближча до центру clearing, ніж до центру будь-якої іншої
         галявини: детектор зарахує фігурку в ній на clearing."""
@@ -228,24 +275,33 @@ class MovePlanner:
         others = (c.center for c in self.board.clearings.values() if c.id != clearing)
         return all(own < point.distance_to(center) for center in others)
 
-    def _require_scanned(self, clearing: ClearingId) -> None:
-        """ClearingNeedsScan, якщо галявину не покрив жоден огляд BoardMap."""
-        if not self.board_map.scanned(clearing):
+    def _require_scanned(self, clearing: Place) -> None:
+        """ClearingNeedsScan, якщо галявину не покрив жоден огляд BoardMap (запас — якщо котів
+        у ньому ще не шукали, process_supply)."""
+        if clearing == SUPPLY:
+            scanned = SUPPLY in self.bot_positions
+        else:
+            scanned = self.board_map.scanned(clearing)
+        if not scanned:
             raise ClearingNeedsScan(clearing, "no scan has covered it")
 
-    def _take(self, clearing: ClearingId, count: int) -> list[BoardPoint]:
+    def _take(self, clearing: Place, count: int) -> list[BoardPoint]:
         """count відомих місць котів бота на clearing, що не ближче за match_mm до джерела
-        жодної цілі (огляд міг трохи зсунути ту саму фігурку). Таких місць менше —
-        ClearingNeedsScan."""
+        жодної цілі (огляд міг трохи зсунути ту саму фігурку). Із запасу — спершу коти, навколо
+        яких найбільше місця для пальців. Таких місць менше — ClearingNeedsScan."""
         planned = [goal.task.source for goal in self._goals if goal.source == clearing]
         positions = self.bot_positions.get(clearing, [])
         free = [point for point in positions if self._nearest(planned, point) is None]
         if len(free) < count:
             reason = f"{len(free)} known bot piece positions, {count} needed"
             raise ClearingNeedsScan(clearing, reason)
+        if clearing == SUPPLY:
+            free.sort(
+                key=lambda p: _clearance(p, [q for q in positions if q is not p]), reverse=True
+            )
         return free[:count]
 
-    def _release(self, clearing: ClearingId, point: BoardPoint) -> None:
+    def _release(self, clearing: Place, point: BoardPoint) -> None:
         """Прибирає з bot_positions галявини кота, найближчого до point у межах match_mm."""
         positions = self.bot_positions.get(clearing, [])
         nearest = self._nearest(positions, point)
@@ -261,15 +317,25 @@ class MovePlanner:
 
     def _plan(
         self,
-        source: Location,
-        source_clearing: ClearingId | Literal["supply"] | None,
-        target: Location,
-        target_clearing: ClearingId | Literal["supply"] | None,
+        source: BoardPoint,
+        source_clearing: Place | None,
+        target: BoardPoint,
+        target_clearing: Place | None,
     ) -> PieceMoveTask:
-        """Нова ціль source -> target; повертає її задачу."""
-        task = PieceMoveTask(source, target)
+        """Нова ціль source -> target; повертає її задачу. Кінець у запасі — на поверхні
+        supply_surface_mm."""
+        task = PieceMoveTask(
+            source,
+            target,
+            source_surface_mm=self._surface(source_clearing),
+            target_surface_mm=self._surface(target_clearing),
+        )
         self._goals.append(_Goal(task, source_clearing, target_clearing))
         return task
+
+    def _surface(self, clearing: Place | None) -> float:
+        """Поверхня під фігуркою на clearing відносно площини дошки: запас — стіл, решта — 0."""
+        return self.supply_surface_mm if clearing == SUPPLY else 0.0
 
 
 def _rings(center: BoardPoint, step: float) -> Iterator[tuple[float, list[BoardPoint]]]:
@@ -288,6 +354,27 @@ def _rings(center: BoardPoint, step: float) -> Iterator[tuple[float, list[BoardP
 def _clearance(point: BoardPoint, taken: list[BoardPoint]) -> float:
     """Відстань від point до найближчої фігурки з taken, мм; без фігурок — нескінченність."""
     return min((point.distance_to(q) for q in taken), default=math.inf)
+
+
+def supply_zone_of(cats: list[BoardPoint], gap_mm: float, margin_mm: float) -> BoardRect | None:
+    """Зона запасу за котами ліворуч від дошки: найбільша група (сусіди не далі за gap_mm),
+    прямокутник навколо неї, ширший на margin_mm з кожного боку й обрізаний краєм дошки (x = 0).
+    Без котів — None."""
+    groups: list[list[BoardPoint]] = []
+    rest = list(cats)
+    while rest:
+        group = [rest.pop()]
+        for cat in group:  # група росте під час обходу: сусіди, їхні сусіди, ...
+            group += [q for q in rest if q.distance_to(cat) <= gap_mm]
+            rest = [q for q in rest if q.distance_to(cat) > gap_mm]
+        groups.append(group)
+    if not groups:
+        return None
+    largest = max(groups, key=len)
+    xs, ys = [p.x for p in largest], [p.y for p in largest]
+    return BoardRect(
+        min(xs) - margin_mm, min(ys) - margin_mm, min(max(xs) + margin_mm, 0), max(ys) + margin_mm
+    )
 
 
 def create_move_planner(cfg: dict, board: Board, board_map: BoardMap) -> MovePlanner:
@@ -310,4 +397,6 @@ def create_move_planner(cfg: dict, board: Board, board_map: BoardMap) -> MovePla
         cfg["robot"]["plan_spot_step_mm"],
         cfg["robot"]["grasp_yaw_step_deg"],
         cfg["vision"]["merge_mm"],
+        cfg["supply"]["spacing_mm"],
+        cfg["supply"]["surface_mm"],
     )

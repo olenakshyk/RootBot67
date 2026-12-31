@@ -502,6 +502,12 @@ def test_unreachable_pose_is_refused_before_moving():
     assert not any(c[0] == "set_position" for c in api.calls)
 
 
+def test_pose_without_ik_solution_has_no_joints():
+    api = FakeAPI()
+    assert xarm(api, ik=NoIK()).inverse_kinematics(Pose.from_xyz_rpy(2000, 0, 0, 0, 0, 0)) is None
+    assert not any(c[0] == "set_position" for c in api.calls)
+
+
 def test_failed_linear_move_is_error():
     with pytest.raises(ArmError, match="set_position failed"):
         xarm(FakeAPI(fail={"set_position"})).move_pose(Pose.from_xyz_rpy(400, 0, 650, 180, 0, 0))

@@ -1,13 +1,15 @@
 """Застосунок оператора без руки й камери: HTTP API + сторінка + несправжній бот.
 
 Для роботи над інтерфейсом (#26). Замість Orchestrator симулятор відповідає на сигнали
-тими самими кроками й текстами, що й справжній, і проходить усі екрани по колу:
+тими самими кроками й текстами, що й справжній. Спершу підготовка (розмістити запас), далі
+всі екрани по колу:
 «Хід бота» -> огляд дошки -> карта наказу -> кубики (кидає бот) -> люди знімають втрати -> рух,
 набір -> Вечір -> знову «Хід бота».
 Карта без вартості крафту: після набору бот просить наступну карту (День заново), а коли Розклад
 скінчився, іде до Вечора.
-З --fail набір один раз «ламається» й чекає допомоги (AUT-7), з --vagabond захищається Бродяга
-(застосунок питає його мечі), з --manual-dice кубики вводять люди (game.dice: manual).
+З --fail запас спершу не знайдено, потім до нього не дістати, а набір один раз «ламається» й чекає
+допомоги (AUT-7), з --vagabond захищається Бродяга (застосунок питає його мечі), з --manual-dice
+кубики вводять люди (game.dice: manual).
 Бот виграє, щойно набере game.win_points; --score N дає йому N ПО на старті, щоб швидко дійти
 до кінця гри. «Play again» починає нову партію.
 
@@ -34,6 +36,7 @@ from rootbot.app.operator_ui import (
     OperatorServer,
     OrderCardRevealed,
     Phase,
+    SupplyReady,
     WaitingFor,
     YourTurn,
 )
@@ -48,7 +51,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--port", type=int, help="instead of operator_server.port")
     ap.add_argument("--delay", type=float, default=2, help="how long each fake step takes, s")
-    ap.add_argument("--fail", action="store_true", help="fail once while recruiting, wait for help")
+    ap.add_argument("--fail", action="store_true", help="fake failures: supply, recruiting")
     ap.add_argument("--vagabond", action="store_true", help="the Vagabond defends in the battle")
     ap.add_argument("--manual-dice", action="store_true", help="the operator enters the roll")
     ap.add_argument("--score", type=int, default=0, help="bot's VP at the start of each game")
@@ -72,7 +75,11 @@ def main() -> None:
     defender = Faction.VAGABOND if args.vagabond else Faction.EYRIE
 
     def status(**changes: object) -> None:
-        server.set_status(scores=dict(scores), **changes)
+        server.set_status(
+            scores=dict(scores),
+            total_warriors=cfg["game"]["recruit"]["total_warriors"],
+            **changes,
+        )
 
     def step(name: str, **changes: object) -> None:
         """Крок, під час якого бот «рухає руку» й нічого не чекає."""
@@ -81,6 +88,16 @@ def main() -> None:
 
     def idle() -> None:
         status(step="idle", waiting_for=WaitingFor.YOUR_TURN, phase=None)
+
+    def prepare(error: str | None = None) -> None:
+        edge_cm = cfg["supply"]["table_edge_mm"] / 10
+        status(
+            step="preparation: place the supply",
+            waiting_for=WaitingFor.SUPPLY,
+            message="Put the spare warriors in one group left of the arm,"
+            f" at least {edge_cm:g} cm from the table edge.",
+            error=error,
+        )
 
     schedule_size = cfg["game"]["evening"]["schedule_size"]
     turn = {"cards_used": 0, "card": None, "losses": False}  # що вже було в цьому ході
@@ -136,9 +153,13 @@ def main() -> None:
     api = start_operator_api(server, cfg)
     print(f"http://localhost:{api.port}/  (Ctrl+C to stop)")
     time.sleep(args.delay)  # «starting»: бот підключає камеру й руку
-    idle()
+    prepare()
 
-    failed = False
+    supply_errors = [
+        "No bot warriors found left of the board.",
+        "The arm can't reach the far side of the supply. Move the warriors closer to the arm.",
+    ]
+    failed, supply_looks = False, 0
     try:
         while True:
             signal = server.next_signal()  # сервер сам відкидає сигнали не в час (409)
@@ -150,10 +171,18 @@ def main() -> None:
 
             if isinstance(signal, NewGame):
                 new_scores()
-                failed = False
+                failed, supply_looks = False, 0
                 server.reset_status()
                 time.sleep(args.delay)  # «starting»
-                idle()
+                prepare()
+            elif isinstance(signal, SupplyReady):
+                step("preparation: looking for the supply", error=None)
+                supply_looks += 1
+                if args.fail and supply_looks <= len(supply_errors):
+                    prepare(supply_errors[supply_looks - 1])
+                else:
+                    status(message="", supply_count=14)
+                    idle()
             elif isinstance(signal, EndGame):
                 game_over(None)
             elif isinstance(signal, BonusScore):

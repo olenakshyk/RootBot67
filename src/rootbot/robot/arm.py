@@ -156,6 +156,10 @@ class Arm(Protocol):
         """Поза фланця зараз (arm_in_base, ADR 0008); None — невідома (рука не справжня)."""
         ...
 
+    def inverse_kinematics(self, pose: Pose) -> list[float] | None:
+        """Кути суглобів для пози TCP (система основи), без руху; None — рука туди не дістає."""
+        ...
+
 
 class MockArm:
     """Рука без робота: нічого не рухає, лише пише в лог і пам'ятає кути й позу TCP.
@@ -207,6 +211,9 @@ class MockArm:
 
     def flange_pose(self) -> Pose | None:
         return None
+
+    def inverse_kinematics(self, pose: Pose) -> list[float] | None:
+        return self.joints()
 
 
 class XArm:
@@ -293,6 +300,10 @@ class XArm:
     def flange_pose(self) -> Pose:
         """Поза фланця в системі основи: TCP × обернений TCP offset."""
         return self.tcp_pose() @ self.tcp_in_arm().inverse()
+
+    def inverse_kinematics(self, pose: Pose) -> list[float] | None:
+        """Кути суглобів для пози TCP за self.ik (рука не рухається); None — розв'язку немає."""
+        return self.ik.solve(pose)
 
     def payload_kg(self) -> float:
         """Вантаж на кінці руки з налаштувань контролера (TCP payload), кг."""

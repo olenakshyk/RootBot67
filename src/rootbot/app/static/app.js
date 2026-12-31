@@ -1,6 +1,7 @@
 // Застосунок оператора (ADR 0006, #26): Preact + htm, без збірки.
 // Раз на секунду питає GET /state і показує екран за полями стану (step — лише підпис):
 //   game_over                  -> кінець гри, «Play again»;   notice -> повідомлення бота;
+//   waiting_for = "supply"     -> підготовка: розмістити воїнів запасу;
 //   waiting_for = "order_card" -> карта наказу;   waiting_for = "dice" -> бій;
 //   waiting_for = "your_turn"  -> stuck_on: доробити крок руками; phase: зняти втрати після боїв;
 //                                 error: хід перервано; інакше хід людей;
@@ -26,6 +27,7 @@ import {
   PHASE_NAME,
   PlayersTurn,
   Starting,
+  SupplyPlacement,
 } from "./screens.js";
 import { Banner, factionName, html, Scores, Todo, Wordmark } from "./ui.js";
 
@@ -36,6 +38,7 @@ function viewOf(state) {
   if (!state) return "connecting";
   if (state.game_over) return "game_over";
   if (state.notice?.kind === "birdsong") return "notice";
+  if (state.waiting_for === "supply") return "supply";
   if (state.waiting_for === "order_card") return "order_card";
   if (state.waiting_for === "dice") return "dice";
   if (state.waiting_for === "your_turn") {
@@ -100,6 +103,8 @@ function Main({ view, state, meta, sender, botRef }) {
       return html`<${Connecting} />`;
     case "starting":
       return html`<${Starting} />`;
+    case "supply":
+      return html`<${SupplyPlacement} state=${state} sender=${sender} />`;
     case "players":
       return html`<${PlayersTurn} sender=${sender} />`;
     case "losses":
@@ -136,6 +141,8 @@ function bannerOf(view, state) {
       return { title: "Connecting" };
     case "starting":
       return { title: "Getting ready" };
+    case "supply":
+      return { title: "Preparation", alarm: !!state.error };
     case "players":
       return { title: "Players' turn" };
     case "losses":
@@ -216,9 +223,11 @@ function App() {
           No connection to the bot. Check that this phone is on the same Wi-Fi as the laptop.
         </p>`}
         ${playing && html`<${Scores} scores=${state.scores} botRef=${botRef} />`}
+        ${playing && state.supply_count != null &&
+        html`<p class="supply-count">Supply: ${state.supply_count} / ${state.total_warriors}</p>`}
         <${Banner} ...${bannerOf(view, state)} />
         ${says && html`<p class="bot-says torn">${says}</p>`}
-        ${playing && html`<${Todo} message=${state.message} />`}
+        ${playing && view !== "supply" && html`<${Todo} message=${state.message} />`}
         ${playing &&
         html`<${OtherSignals}
           meta=${meta}

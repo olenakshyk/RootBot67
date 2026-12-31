@@ -23,6 +23,7 @@ const NODES = {
 };
 
 const STEPS = {
+  "preparation: looking for the supply": "Looking for the supply",
   "birdsong: scanning the board": "Looking over the board",
   "birdsong: scored": "Birdsong scoring",
   daylight: "Reading the order card",
@@ -54,6 +55,26 @@ export function Starting() {
       <${Icon} name="gear" class="busy-art spin" />
       <h3>The bot is getting ready</h3>
       <p class="lead">It connects to the camera and the arm. The first turn starts when you press Start bot turn.</p>
+    </div>
+  `;
+}
+
+// Перед першим ходом (FindSupply): люди ставлять воїнів запасу збоку, рука дивиться, де вони.
+// Де саме ставити — у state.message; не знайшла чи не дістає — причина в state.error.
+export function SupplyPlacement({ state, sender }) {
+  return html`
+    <div class="center">
+      <h3>Set up the supply</h3>
+      <p class="lead">${state.message}</p>
+      ${state.error && html`<p class="error-detail" role="alert">${state.error}</p>`}
+      <${SendButton}
+        label=${state.error ? "Look again" : "Warriors placed"}
+        busyLabel="Looking"
+        inflight=${sender.inflight}
+        busy=${sender.busy}
+        onClick=${() => !sender.busy && sender.send("supply-ready")}
+      />
+      ${sender.error && html`<p class="send-error" role="alert">${sender.error}</p>`}
     </div>
   `;
 }

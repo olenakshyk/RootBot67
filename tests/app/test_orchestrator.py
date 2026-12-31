@@ -8,7 +8,7 @@ import pytest
 
 from rootbot.app.collisions.board_map import create_board_map
 from rootbot.app.collisions.gripper_fingers import FingerGeometry
-from rootbot.app.move_planner import MovePlanner
+from rootbot.app.move_planner import SUPPLY, MovePlanner
 from rootbot.app.operator_ui import (
     BattleInfo,
     InvalidSignal,
@@ -19,9 +19,10 @@ from rootbot.app.operator_ui import (
     WaitingFor,
 )
 from rootbot.app.orchestrator import AbortTurn, ArmAction, Orchestrator, wait_for_new_game
-from rootbot.common.errors import FatalError
+from rootbot.common.errors import FatalError, TemporaryError
 from rootbot.common.types import (
     BoardPoint,
+    BoardRect,
     BonusReason,
     ClearingId,
     Faction,
@@ -35,7 +36,7 @@ from rootbot.config import load_config
 from rootbot.game.actions import Move
 from rootbot.game.board import load_board
 from rootbot.game.state import BOT
-from rootbot.robot.manipulator import SUPPLY, PieceMoveTask
+from rootbot.robot.manipulator import PieceMoveTask
 from rootbot.vision.observation import (
     BoardObservation,
     PiecePosition,
@@ -63,6 +64,9 @@ class Fakes:
         self.lifts_to_fail = 0
         self.controller_error = False  # як у XArm: відхиляє рухи, доки не resume()
         self.board_poses: list = []  # що Orchestrator передав Scanner.set_board_pose
+        self.supply: list = []  # що find_supply віддає по черзі: коти або помилка
+        self.reach: list = []  # що can_reach каже по черзі (чи помилка); порожньо — дістає
+        self.reach_asked: list = []
 
     # Arm (home тут без lift: що home спершу піднімає руку - справа самої руки, test_arm.py)
     def home(self) -> None:
@@ -88,6 +92,9 @@ class Fakes:
 
     # Scanner
     def scan(self, request=None):
+        if request is not None and request.reasons == [RecheckReason.SUPPLY]:
+            self.calls.append("scan supply")
+            return ["frame"]
         self.calls.append("scan" if request is None else f"scan {request.clearings}")
         return [] if self.helpless and request is not None else ["frame"]
 
@@ -114,6 +121,12 @@ class Fakes:
         self.calls.append("refine")
         return self._next()
 
+    def find_supply(self, frame, area, known=()):
+        seen = self.supply.pop(0) if len(self.supply) > 1 else self.supply[0]
+        if isinstance(seen, Exception):
+            raise seen
+        return [cat for cat in seen if area.contains(cat)], "board pose"
+
     # Manipulator
     def move(self, task, board_in_base) -> None:
         self.move_board_poses.append(board_in_base)
@@ -123,6 +136,13 @@ class Fakes:
             self.moves_to_fail -= 1
             raise RuntimeError("gripper missed")
         self.calls.append(f"move {task.source} -> {task.target}")
+
+    def can_reach(self, area, surface_mm, board_in_base) -> bool:
+        self.reach_asked.append((area, surface_mm, board_in_base))
+        answer = self.reach.pop(0) if self.reach else True
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
 
 
 BOARD = load_board(AUTUMN)
@@ -160,8 +180,10 @@ def obs(pieces, scores=None) -> BoardObservation:
     )
 
 
-def make(observations, **game):
+def make(observations, mock=True, **game):
+    """mock — запас уявний (robot.mock), підготовку вже пройдено; False — партія з підготовки."""
     cfg = load_config()
+    cfg["robot"]["mock"] = mock
     cfg["orchestrator"]["tick_period_s"] = 0
     cfg["orchestrator"]["bonus_score_delay_s"] = 0
     cfg["orchestrator"]["notice_s"] = 0
@@ -186,11 +208,15 @@ def make(observations, **game):
             cfg["robot"]["plan_spot_step_mm"],
             cfg["robot"]["grasp_yaw_step_deg"],
             cfg["vision"]["merge_mm"],
+            cfg["supply"]["spacing_mm"],
+            cfg["supply"]["surface_mm"],
         ),
         manipulator=fakes,
         server=server,
         cfg=cfg,
     )
+    if mock:
+        o.find_supply()
     return o, fakes, server
 
 
@@ -257,7 +283,8 @@ def test_full_turn_order():
     assert moves[0] == f"move {p0} -> {c2}"  # рух: 5 - 3 воїни до ворогів; перший — у центр
     assert moves[1].startswith(f"move {p1} -> ")
     assert moves[1] != f"move {p1} -> {c2}"  # другий — поруч
-    assert moves[2] == f"move {SUPPLY} -> {c1}"  # набір: 1 на лисячу галявину
+    source, target = moves[2].removeprefix("move ").split(" -> ")
+    assert source.startswith("BoardPoint(x=-") and target == str(c1)  # набір: 1 із запасу
     assert fakes.calls[-1] == "home"
     state = o.ctx.state
     assert state.counts(C(1), BOT).warriors == 4 and state.counts(C(2), BOT).warriors == 2
@@ -845,7 +872,7 @@ def test_battle_scores_for_enemy_buildings():
 def test_defender_cards_change_the_battle():
     o, fakes, messages = battle([BEFORE_BATTLE, AFTER_BATTLE], (3, 1), armorers=True, sappers=True)
     assert f"{EYRIE.value}: remove 0 in clearing 1" in messages
-    to_supply = [c for c in fakes.calls if c.endswith(f"-> {SUPPLY}")]
+    to_supply = [c for c in fakes.calls if "-> BoardPoint(x=-" in c]  # запас — ліворуч від дошки
     assert len(to_supply) == 2  # 1 з кубика + 1 Sappers
 
 
@@ -964,3 +991,123 @@ def test_partial_scan_without_requested_clearings_scans_them_again():
     request = RecheckRequest([C(5)], [RecheckReason.NEEDS_SCAN])
     assert o.observe_board(target=[C(5)], request=request) is BEFORE_BATTLE
     assert fakes.calls == ["scan [5]", "add", "detect", "scan [5]", "add", "detect"]
+
+
+# --- запас ---
+
+CATS = [BoardPoint(-60 - 35 * i, 200) for i in range(3)]
+RECRUIT_ONLY = obs({C(1): {BOT: PieceCounts(warriors=1)}, C(2): {EYRIE: PieceCounts(warriors=2)}})
+
+
+def prepared(supply):
+    """Партія зі справжнім (не уявним) запасом після підготовки; supply — див. Fakes.supply."""
+    o, fakes, server = make([RECRUIT_ONLY], mock=False)
+    fakes.supply = supply
+    tick_until(o, waiting(server, WaitingFor.SUPPLY))
+    server.supply_ready()
+    return o, fakes, server
+
+
+def recruit_one(o, server, condition):
+    tick_until(o, waiting(server, WaitingFor.YOUR_TURN))
+    server.your_turn()
+    tick_until(o, waiting(server, WaitingFor.ORDER_CARD))
+    server.order_card(FOX_1)
+    tick_until(o, condition)
+
+
+def test_preparation_finds_the_supply_before_the_first_turn():
+    o, fakes, server = make([RECRUIT_ONLY], mock=False)
+    fakes.supply = [CATS]
+    tick_until(o, waiting(server, WaitingFor.SUPPLY))
+    assert "at least 10 cm from the table edge" in server.current_state().message
+    with pytest.raises(SignalRejected):
+        server.your_turn()
+    assert fakes.calls == []  # рука чекає підтвердження
+
+    server.supply_ready()
+    tick_until(o, waiting(server, WaitingFor.YOUR_TURN))
+    assert fakes.calls == ["scan supply", "home"]
+    assert o.planner.supply_zone == BoardRect(-180, 150, -10, 250)
+    surface = o.supply["surface_mm"]
+    assert fakes.reach_asked == [(o.planner.supply_zone, surface, "board pose")]
+    assert o.planner.bot_positions[SUPPLY] == CATS
+    state = server.current_state()
+    assert state.message == "" and (state.supply_count, state.total_warriors) == (3, 25)
+
+
+@pytest.mark.parametrize(
+    ("seen", "error"),
+    [
+        ([], "No bot warriors found left of the board."),
+        (TemporaryError("Can't see the board."), "Can't see the board."),
+    ],
+)
+def test_supply_not_found_asks_again_until_it_is(seen, error):
+    o, fakes, server = prepared([seen, CATS])
+    tick_until(o, waiting(server, WaitingFor.SUPPLY))
+    assert server.current_state().error == error
+    assert "table edge" in server.current_state().message
+    assert o.planner.supply_zone is None and fakes.calls == ["scan supply", "lift"]
+
+    server.supply_ready()
+    tick_until(o, waiting(server, WaitingFor.YOUR_TURN))
+    assert server.current_state().error is None
+    assert o.planner.bot_positions[SUPPLY] == CATS
+
+
+@pytest.mark.parametrize(
+    ("answer", "error"),
+    [
+        (False, "The arm can't reach the far side of the supply. "),
+        (RuntimeError("arm: timeout"), "arm: timeout"),  # збій руки показуємо як є
+    ],
+)
+def test_unreachable_supply_is_not_kept_and_people_are_asked_again(answer, error):
+    o, fakes, server = make([RECRUIT_ONLY], mock=False)
+    fakes.supply, fakes.reach = [CATS], [answer]
+    tick_until(o, waiting(server, WaitingFor.SUPPLY))
+    server.supply_ready()
+    tick_until(o, waiting(server, WaitingFor.SUPPLY))
+    state = server.current_state()
+    assert state.error.startswith(error) and state.supply_count is None
+    assert o.planner.supply_zone is None and fakes.calls == ["scan supply", "lift"]
+
+    server.supply_ready()
+    tick_until(o, waiting(server, WaitingFor.YOUR_TURN))
+    assert server.current_state().supply_count == len(CATS)
+
+
+def test_supply_is_looked_at_every_turn_and_its_zone_stays():
+    moved = [BoardPoint(-100, 210)]
+    o, fakes, server = prepared([CATS, moved])
+    recruit_one(o, server, lambda: not o.ctx.in_turn and o.ctx.cards_used == 1)
+    assert fakes.calls.count("scan supply") == 2
+    assert any(c.startswith(f"move {moved[0]} -> ") for c in fakes.calls)
+    assert o.planner.bot_positions[SUPPLY] == []
+    assert server.current_state().supply_count == 0
+    assert o.planner.supply_zone == BoardRect(-180, 150, -10, 250)
+
+
+def test_failed_look_at_the_supply_keeps_the_known_cats():
+    o, fakes, server = prepared([CATS, TemporaryError("Can't see the board.")])
+    recruit_one(o, server, lambda: not o.ctx.in_turn and o.ctx.cards_used == 1)
+    assert len(o.planner.bot_positions[SUPPLY]) == len(CATS) - 1
+    assert server.current_state().error is None
+
+
+def test_empty_supply_waits_for_human_then_takes_the_returned_cat():
+    o, fakes, server = prepared([CATS, []])
+    recruit_one(o, server, lambda: server.current_state().stuck_on == "Recruits")
+    assert "supply: 0 known bot piece positions, 1 needed" in server.current_state().error
+
+    fakes.supply = [CATS[:1]]  # люди поставили кота назад
+    server.your_turn()
+    tick_until(o, lambda: not o.ctx.in_turn)
+    assert any(c.startswith(f"move {CATS[0]} -> ") for c in fakes.calls)
+
+
+def test_mock_supply_has_every_warrior_and_room_for_the_ones_on_the_map():
+    o, _, _ = make([RECRUIT_ONLY])
+    assert len(o.planner.bot_positions[SUPPLY]) == 25
+    assert len(o.planner.supply_spots(11)) == 11

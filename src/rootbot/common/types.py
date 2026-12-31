@@ -1,5 +1,5 @@
 # Спільні типи: масті, фракції, вид фігурки, ID галявин, кількість фігурок, карта наказу,
-# точка на дошці (мм), поза в просторі (поворот + зсув).
+# точка й прямокутник на дошці (мм), поза в просторі (поворот + зсув).
 # Це контракт між модулями (docs/architecture.md#common--спільні-типи): змінюємо лише через PR,
 # який переглядають власники всіх модулів, що їх використовують.
 from __future__ import annotations
@@ -106,6 +106,23 @@ class BoardPoint:
     def distance_to(self, other: BoardPoint) -> float:
         """Відстань до іншої точки, мм."""
         return math.dist((self.x, self.y), (other.x, other.y))
+
+
+@dataclass(frozen=True)
+class BoardRect:
+    """Прямокутник у системі координат дошки, мм; може лежати й поза дошкою (зона запасу)."""
+
+    x0: float
+    y0: float
+    x1: float
+    y1: float
+
+    def contains(self, point: BoardPoint) -> bool:
+        return self.x0 <= point.x <= self.x1 and self.y0 <= point.y <= self.y1
+
+    def corners(self) -> list[BoardPoint]:
+        xy = ((self.x0, self.y0), (self.x1, self.y0), (self.x1, self.y1), (self.x0, self.y1))
+        return [BoardPoint(x, y) for x, y in xy]
 
 
 @dataclass(frozen=True, eq=False)

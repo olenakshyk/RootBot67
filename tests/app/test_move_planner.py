@@ -12,17 +12,24 @@ from rootbot.app.collisions.board_map import BoardMap
 from rootbot.app.collisions.collision_service import CollisionService
 from rootbot.app.collisions.grasp_planner import GraspPlanner
 from rootbot.app.collisions.gripper_fingers import FingerGeometry
-from rootbot.app.move_planner import ClearingNeedsScan, MovePlanner, create_move_planner
+from rootbot.app.move_planner import (
+    SUPPLY,
+    ClearingNeedsScan,
+    MovePlanner,
+    create_move_planner,
+    supply_zone_of,
+)
 from rootbot.common.errors import FatalError
-from rootbot.common.types import BoardPoint, ClearingId, Faction, PieceKind
+from rootbot.common.types import BoardPoint, BoardRect, ClearingId, Faction, PieceKind
 from rootbot.game.actions import Move, Recruit
 from rootbot.game.board import load_board
 from rootbot.game.state import BOT
-from rootbot.robot.manipulator import SUPPLY, PieceMoveTask
+from rootbot.robot.manipulator import PieceMoveTask
 from rootbot.vision.observation import BoardObservation, PiecePosition
 
 AUTUMN = Path(__file__).resolve().parents[2] / "config" / "maps" / "autumn.yaml"
 C1, C2 = ClearingId(1), ClearingId(2)
+SUPPLY_SURFACE = -3
 BOARD_MM = (600.0, 545.0)
 FINGERS = FingerGeometry(tip_width_mm=18, tip_thickness_mm=22, max_opening_mm=70)
 MARGIN = 3
@@ -32,6 +39,7 @@ YAW_STEP_DEG = 10
 SIZES_MM = {kind: (16.5, 16.5) for kind in PieceKind}
 GRASP = GraspPlanner(CollisionService(), FINGERS, MARGIN, YAW_STEP_DEG)
 PACK_STEP_MM = 20  # сітка фігурок, щільніша за кота: між ними кіт не вміщається
+SUPPLY_SPACING_MM = 30
 
 
 def warriors(*points):
@@ -52,7 +60,11 @@ def observation(positions, keeps=None):
     return BoardObservation(positions=seen)
 
 
-def planner(positions=None):
+ZONE = BoardRect(-140, 100, 0, 300)
+CATS = [BoardPoint(-100 + 35 * i, 120) for i in range(3)]
+
+
+def planner(positions=None, cats=CATS, zone=ZONE):
     p = MovePlanner(
         load_board(AUTUMN),
         board_map(),
@@ -62,7 +74,12 @@ def planner(positions=None):
         SPOT_STEP_MM,
         YAW_STEP_DEG,
         MATCH_MM,
+        SUPPLY_SPACING_MM,
+        SUPPLY_SURFACE,
     )
+    if cats is not None:  # None — запасу ще не шукали
+        p.supply_zone = zone
+        p.process_supply(cats)
     scan(p, observation(positions or {}))
     return p
 
@@ -154,7 +171,7 @@ def test_put_on_unscanned_clearing_raises():
 
 def test_move_to_unscanned_clearing_changes_nothing():
     cat = BoardPoint(50, 50)
-    p = planner({C1: {BOT: [cat]}})
+    p = planner({C1: {BOT: [cat]}}, cats=None)
     with pytest.raises(ClearingNeedsScan) as error:
         p.move(Move(C1, C2, 1))
     assert error.value.clearing == C2
@@ -163,7 +180,7 @@ def test_move_to_unscanned_clearing_changes_nothing():
 
 def test_planning_keeps_picture_until_done():
     cat = BoardPoint(50, 50)
-    p = planner({C1: {BOT: [cat]}, C2: {}})
+    p = planner({C1: {BOT: [cat]}, C2: {}}, cats=None)
     tasks = p.move(Move(C1, C2, 1))
     assert p.goals == tasks
     assert p.bot_positions == {C1: [cat], C2: []} and on_map(p) == [cat]
@@ -222,7 +239,7 @@ def test_score_goal_is_done():
 def test_done_with_unknown_task_raises():
     p = planner({C1: {}})
     with pytest.raises(ValueError):
-        p.done(PieceMoveTask(SUPPLY, p.board[C1].center))
+        p.done(PieceMoveTask(BoardPoint(-50, 50), p.board[C1].center))
 
 
 def test_clearing_seen_empty_is_known():
@@ -323,8 +340,66 @@ def test_taken_place_becomes_free():
     assert p.free_spot(C1) == center
 
 
-def test_recruit_comes_from_supply():
-    assert planner({C1: {}}).recruit(Recruit(C1, 1))[0].source == SUPPLY
+# --- запас ---
+
+
+def test_supply_zone_is_the_largest_group_with_margin_cut_at_the_board():
+    group = [BoardPoint(-30, 200), BoardPoint(-80, 200), BoardPoint(-80, 250)]  # ланцюжком
+    lone = [BoardPoint(-100, 20), BoardPoint(-140, 400)]
+    zone = supply_zone_of([lone[0], *group, lone[1]], gap_mm=60, margin_mm=50)
+    assert zone == BoardRect(-130, 150, 0, 300)  # праворуч -30 + 50 обрізано краєм дошки
+    assert not any(zone.contains(cat) for cat in lone)
+
+
+def test_no_cats_no_supply_zone():
+    assert supply_zone_of([], gap_mm=60, margin_mm=50) is None
+
+
+def test_recruit_takes_the_cat_with_the_most_space_and_it_leaves_the_supply():
+    crowded = [BoardPoint(-100, 120), BoardPoint(-80, 120), BoardPoint(-60, 120)]
+    free = BoardPoint(-60, 250)
+    p = planner({C1: {}}, cats=[*crowded, free])
+    task = p.recruit(Recruit(C1, 1))[0]
+    assert (task.source, task.target) == (free, p.board[C1].center)
+    done(p, task)
+    assert p.bot_positions[SUPPLY] == crowded and p.supply_zone == ZONE
+
+
+def test_losses_go_to_free_spots_of_the_supply():
+    cats = [BoardPoint(50, 50 + 40 * i) for i in range(3)]
+    p = planner({C1: {BOT: cats}})
+    tasks = p.remove(C1, 3)
+    spots = [task.target for task in tasks]
+    for i, spot in enumerate(spots):
+        assert ZONE.contains(spot) and far_enough(spot, CATS + spots[:i])
+    for task in tasks:
+        done(p, task)
+    assert p.bot_positions[SUPPLY] == CATS + spots
+
+
+def test_supply_ends_are_on_the_supply_surface_board_ends_on_the_board():
+    p = planner({C1: {BOT: [BoardPoint(50, 50), BoardPoint(50, 120)]}, C2: {}})
+    recruit = p.recruit(Recruit(C1, 1))[0]
+    assert (recruit.source_surface_mm, recruit.target_surface_mm) == (SUPPLY_SURFACE, 0)
+    loss = p.remove(C1, 1)[0]
+    assert (loss.source_surface_mm, loss.target_surface_mm) == (0, SUPPLY_SURFACE)
+    move = p.move(Move(C1, C2, 1))[0]
+    assert (move.source_surface_mm, move.target_surface_mm) == (0, 0)
+
+
+def test_supply_without_enough_cats_or_space_asks_for_a_scan_and_plans_nothing():
+    p = planner({C1: {BOT: [BoardPoint(50, 50)]}}, cats=[BoardPoint(-20, 20)], zone=ZONE)
+    with pytest.raises(ClearingNeedsScan, match="supply: 1 known bot piece positions, 2 needed"):
+        p.recruit(Recruit(C1, 2))
+    p.supply_zone = BoardRect(-40, 0, 0, 40)  # кіт посередині: більше ніхто не стане
+    with pytest.raises(ClearingNeedsScan, match="supply: 0 free spots") as error:
+        p.remove(C1, 1)
+    assert error.value.clearing == SUPPLY and p.goals == []
+
+
+def far_enough(point, others):
+    """point не ближче за SUPPLY_SPACING_MM до жодної з others."""
+    return all(point.distance_to(q) >= SUPPLY_SPACING_MM for q in others)
 
 
 def config(score_track):
@@ -341,6 +416,7 @@ def config(score_track):
         "board": board,
         "game": {"win_points": 30},
         "robot": robot,
+        "supply": {"spacing_mm": SUPPLY_SPACING_MM, "surface_mm": SUPPLY_SURFACE},
         "vision": {"merge_mm": MATCH_MM},
     }
 

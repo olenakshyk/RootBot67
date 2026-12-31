@@ -47,7 +47,7 @@ camera:
 Ще потрібні кадри дошки в `data/samples` (тека з `camera.folder`) — їх у git немає.
 Еталон дошки `data/reference/board_autumn.png` разом з `board_autumn.yaml` поруч (`board.reference_image`)
 уже в git. Перезняти його (змінилися світло, камера чи дошка) — скриптом `scripts/make_board_reference.py`
-([vision.md → V1](vision.md#v1-дошка-й-планшет-бота)):
+([vision.md → V1](vision.md#v1-дошка)):
 
 ```bash
 python scripts/make_board_reference.py --image <фото дошки згори> --name board_autumn
