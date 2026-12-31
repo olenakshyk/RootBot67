@@ -3,7 +3,7 @@
 robot:
   mock: false                # true - no real arm, motions are only logged
   ip: "192.168.1.xxx"        # set in config/local.yaml
-  gripper: ufactory          # який гріппер: mock | ufactory | somatic (somatic — приватний драйвер)
+  gripper: ufactory          # який гріппер: mock | ufactory | custom (custom — приватний драйвер)
   ufactory_gripper:          # UFACTORY xArm gripper (robot.gripper: ufactory)
     max_pulse: 850           # full stroke in SDK pulses (fully open)
     speed_rpm: 2000          # gripper motor speed, r/min
@@ -21,7 +21,7 @@ robot:
       tip_width_mm: null
       tip_thickness_mm: null
       max_opening_mm: null
-    somatic:
+    custom:
       tip_width_mm: null
       tip_thickness_mm: null
       max_opening_mm: null

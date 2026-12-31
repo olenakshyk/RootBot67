@@ -4,7 +4,7 @@
     python scripts/gripper_control.py --set 0.25      # стиснути до 25%
     python scripts/gripper_control.py --set 1.0       # відкрити
 
-IP береться з config (robot.ip). Який гріппер (mock/ufactory/somatic) — теж з config.
+IP береться з config (robot.ip). Який гріппер (mock/ufactory/custom) — теж з config.
 Деталі: src/rootbot/robot/gripper.py.
 """
 
