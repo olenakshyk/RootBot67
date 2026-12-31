@@ -14,7 +14,7 @@ from rootbot.vision.board_pose import (
     get_final_pose_estimation,
 )
 
-BOARD_MM = (570.0, 440.0)
+BOARD_MM = (600.0, 545.0)
 
 
 def board_at(x, y, yaw=0.0):

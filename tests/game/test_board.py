@@ -9,6 +9,7 @@ from rootbot.common.types import BoardPoint, Suit
 from rootbot.game.board import BoardError, create_board, load_board, parse_board
 
 AUTUMN = Path(__file__).resolve().parents[2] / "config" / "maps" / "autumn.yaml"
+DEFAULT_CONFIG = Path(__file__).resolve().parents[2] / "config" / "default.yaml"
 
 
 @pytest.fixture(scope="module")
@@ -64,8 +65,9 @@ def test_autumn_adjacency_symmetric():
 
 def test_autumn_centers_inside_board():
     board = load_board(AUTUMN)
+    w, h = yaml.safe_load(DEFAULT_CONFIG.read_text(encoding="utf-8"))["board"]["size_mm"]
     for c in board.clearings.values():
-        assert 0 < c.center.x < 570 and 0 < c.center.y < 440
+        assert 0 < c.center.x < w and 0 < c.center.y < h
 
 
 def test_clearing_fields(data):

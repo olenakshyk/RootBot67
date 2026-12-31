@@ -23,7 +23,7 @@ from rootbot.vision.observation import BoardObservation, PiecePosition
 
 AUTUMN = Path(__file__).resolve().parents[2] / "config" / "maps" / "autumn.yaml"
 C1, C2 = ClearingId(1), ClearingId(2)
-BOARD_MM = (570.0, 440.0)
+BOARD_MM = (600.0, 545.0)
 FINGERS = FingerGeometry(tip_width_mm=18, tip_thickness_mm=22, max_opening_mm=70)
 MARGIN = 3
 MATCH_MM = 15

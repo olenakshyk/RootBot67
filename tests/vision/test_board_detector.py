@@ -8,7 +8,7 @@ import pytest
 from rootbot.common.types import BoardPoint
 from rootbot.vision.board_detector import BoardDetector
 
-BOARD_MM = (570, 440)  # board.size_mm
+BOARD_MM = (600, 545)  # board.size_mm
 PX_PER_MM = 1.0
 
 

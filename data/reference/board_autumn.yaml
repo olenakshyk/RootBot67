@@ -1,19 +1,19 @@
 name: board_autumn
-source: root_materials/root_board_photo/IMG_20261106_114643.jpg
+source: IMG_20261230_182559.jpg  # phone photo, 9000 x 12000, kept out of the repo
 size_mm:
-- 570.0
-- 440.0
-px_per_mm: 2.0
+- 600.0
+- 545.0
+px_per_mm: 2
 image: board_autumn.png
 image_size_px:
-- 1140
-- 880
+- 1200
+- 1090
 corners_px:
-- - 317.2
-  - 2079.5
-- - 8809.6
-  - 2609.9
-- - 8594.4
-  - 9881.9
-- - 321.2
-  - 10224.7
+- - 8708.0
+  - 1459.5
+- - 8756.1
+  - 10404.9
+- - 333.8
+  - 10907.5
+- - 171.5
+  - 1115.3

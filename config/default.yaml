@@ -126,16 +126,17 @@ board:
   reference_image: data/reference/board_autumn.png
   # Outer board size in mm [long side, short side], measured once. Origin: top-left board corner
   # with the ROOT logo top-right; X along the long side, Y down (towards the score track).
-  size_mm: [570, 440]
+  size_mm: [600, 545]
   # Base of each piece kind for the collision map (app/collisions/, ADR 0009), mm: [length, width].
-  # TBD: estimates from the simulation (ml/synthetic/assets.py), to be measured with a ruler.
+  # warrior, keep, score: measured with a ruler; the rest: estimates from the simulation
+  # (ml/synthetic/assets.py), TBD measure.
   piece_sizes_mm:
-    warrior: [16.5, 16.5]
+    warrior: [15, 10]
     building: [16, 16]
     token: [16, 16]
     pawn: [17, 17]           # the Vagabond's piece
-    keep: [17, 17]           # the Marquise's keep token
-    score: [16, 16]          # score track marker
+    keep: [21, 21]           # the Marquise's keep token
+    score: [18, 18]          # score track marker
     die: [16, 16]
   detector:                  # TBD: tune on real frames
     ratio_test: 0.75         # Lowe's ratio test for keypoint matches
@@ -146,9 +147,17 @@ board:
     edge_blur_mm: 1.5        # Gaussian sigma for the edge maps compared by min_ncc, board mm
     seen_margin_mm: 7.5      # NCC skips this band along the edge of the visible part of the board, board mm
     min_seen_share: 0.02     # less than this share of the reference visible -> NCC is 0, board not found
-  # Score track cells 0..game.win_points [x, y] in board mm, for the bot's score token - TBD.
-  # Empty: the score token is not moved; otherwise exactly game.win_points + 1 points
-  score_track_mm: []
+  # Score track cells 0..game.win_points [x, y] in board mm, for the bot's score token: cell centres
+  # on data/reference/board_autumn.png (pitch 18.7 mm). Empty: the score token is not moved;
+  # otherwise exactly game.win_points + 1 points
+  score_track_mm: [
+    [20, 529.5], [38.8, 529.5], [57.5, 529.5], [76.2, 529.5], [95, 529.5], [113.8, 529.5],
+    [132.5, 529.5], [151.2, 529.5], [170, 529.5], [188.8, 529.5], [207.2, 529.5], [225.8, 529.5],
+    [244.5, 529.5], [263.2, 529.5], [281.8, 529.5], [300.2, 529.5], [319, 529.5], [337.8, 529.5],
+    [356.2, 529.5], [375, 529.5], [393.8, 529.5], [412.2, 529.5], [431, 529.5], [449.8, 529.5],
+    [468.5, 529.5], [487.2, 529.5], [506, 529.5], [524.8, 529.5], [543.2, 529.5], [561.8, 529.5],
+    [580.5, 529.5],
+  ]
   max_shift_mm: 3            # board pose changed more than this since the last scan -> tell the operator
   warp_px_per_mm: 2
 
@@ -177,12 +186,12 @@ vision:
   # Centre height of each piece kind above the board, mm (vision/geometry.py: base point of a piece
   # from the ray through its box centre). Footprint diameter / full height in comments, mm.
   piece_heights_mm:
-    warrior: 11              # Ø15, 22 high
+    warrior: 10.5            # 15 x 10 base, 21 high (measured)
     pawn: 12                 # Ø16, 24 high (Vagabond)
     building: 2              # 21 wide, 4 high
     token: 2                 # Ø20-21, 4 high
-    keep: 2                  # Ø21, 4 high
-    score: 2                 # Ø21, 4 high
+    keep: 2                  # Ø21 (measured), 4 high
+    score: 1                 # 18 x 18, 2 high (measured)
     die: 8                   # 17 wide, 16 high
   min_confidence: 0.4        # boxes below are dropped
   sure_confidence: 0.7       # between min and sure -> "low confidence" -> recheck
